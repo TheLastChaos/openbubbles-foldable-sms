@@ -28,6 +28,9 @@ The tested XAPK is OpenBubbles **1.15.0**, version code **20002229**, for
 **arm64-v8a**. Choose the May 6, 2026 entry from the third-party mirror.
 [APKPure version archive](https://apkpure.net/openbubbles/com.openbubbles.messaging/versions)
 
+The same XAPK is also available from this fork’s GitHub pre-release.
+[Download the XAPK from GitHub](https://github.com/TheLastChaos/openbubbles-foldable-sms/releases/download/alpha-20261205/OpenBubbles_1.15.0_APKPure.xapk)
+
 The full XAPK used for verification has this SHA-256:
 
 ```text
@@ -43,7 +46,7 @@ library checksum in Prerequisites.
 ```powershell
 git clone https://github.com/TheLastChaos/openbubbles-foldable-sms.git
 Set-Location openbubbles-foldable-sms
-powershell -NoProfile -ExecutionPolicy Bypass -File .\tools\build-alpha.ps1 -StockApk 'C:\Downloads\OpenBubbles_1.15.0.xapk'
+powershell -NoProfile -ExecutionPolicy Bypass -File .\tools\build-alpha.ps1 -StockApk 'C:\Downloads\OpenBubbles_1.15.0_APKPure.xapk'
 ```
 
 Use `-StockNativeLibrary 'C:\path\librust_lib_bluebubbles.so'` to supply the
@@ -74,7 +77,7 @@ lacks the provisioning inputs needed by the stock iMessage activation flow.
 Placeholders can let a build compile while Apple Push Service setup fails at
 runtime. The local-input build above packages the exact ARM64 native runtime
 from the matching upstream version for compatibility with the fork’s Flutter
-bridge. This repository does not supply that input.
+bridge. The installable alpha already includes this library.
 
 The APK works on ARM64 devices supported by the upstream library and Android
 environment. The stock native library also limits compatibility with devices
