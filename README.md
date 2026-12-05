@@ -1,8 +1,10 @@
 # OpenBubbles Foldable SMS
 
+**[Download the ARM64 alpha APK](https://github.com/TheLastChaos/openbubbles-foldable-sms/releases/download/alpha-20261205/app-alpha-debug-arm64-20261205-035031.apk)**
+
 An unofficial Android fork of [OpenBubbles](https://github.com/OpenBubbles/openbubbles-app), based on the [foldable-layout fork](https://github.com/michaelmendoza42/openbubbles-app-foldable). It adds two-way, plain-text carrier SMS in the app, imports SMS history from Android’s shared message store, and keeps SMS and iMessage conversations in the same list as separate threads. Google Messages can remain the default SMS app.
 
-Two-way SMS was confirmed on a Galaxy Z Fold 8. Live iMessage send and reply still need verification on a phone. The alpha sends plain-text carrier SMS and supports iMessage attachments. MMS sending and RCS are unavailable.
+The alpha sends plain-text carrier SMS and supports iMessage attachments. MMS sending and RCS are unavailable.
 
 [Build the ARM64 alpha](BUILDING.md) to install it alongside standard OpenBubbles. The build requires a matching native library from a local copy of OpenBubbles 1.15.0.
 
