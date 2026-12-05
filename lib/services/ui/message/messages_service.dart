@@ -58,10 +58,12 @@ class MessagesService extends GetxController {
         final countQuery = (Database.messages.query(Message_.dateDeleted.isNull())
           ..link(Message_.chat, Chat_.id.equals(chat.id!))
           ..order(Message_.id, flags: Order.descending)).watch(triggerImmediately: true);
+        var hasInitialCount = false;
         countSub = countQuery.listen((event) async {
           if (!ss.settings.finishedSetup.value) return;
           final newCount = event.count();
-          if (!isFetching && newCount > currentCount && currentCount != 0) {
+          final mayAddMessages = chat.isLocalSms ? hasInitialCount : !isFetching && currentCount != 0;
+          if (mayAddMessages && newCount > currentCount) {
             event.limit = newCount - currentCount;
             final messages = event.find();
             event.limit = 0;
@@ -70,6 +72,7 @@ class MessagesService extends GetxController {
             }
           }
           currentCount = newCount;
+          hasInitialCount = true;
         });
       } else if (kIsWeb) {
         countSub = WebListeners.newMessage.listen((tuple) {
@@ -156,7 +159,7 @@ class MessagesService extends GetxController {
     offset = offset + struct.reactions.length;
     try {
       _messages = await Chat.getMessagesAsync(chat, offset: offset, limit: limit);
-      if (_messages.isEmpty) {
+      if (_messages.isEmpty && !chat.isLocalSms) {
         // get from server and save
         final fromServer = await cm.getMessages(chat.guid, offset: offset, limit: limit);
         final temp = await MessageHelper.bulkAddMessages(chat, fromServer, checkForLatestMessageText: false);

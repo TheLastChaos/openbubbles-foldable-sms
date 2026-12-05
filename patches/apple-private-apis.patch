@@ -1,0 +1,259 @@
+diff --git a/icloud-auth/src/anisette.rs b/icloud-auth/src/anisette.rs
+index d1ed4fb..5d05a94 100644
+--- a/icloud-auth/src/anisette.rs
++++ b/icloud-auth/src/anisette.rs
+@@ -10,8 +10,12 @@ pub struct AnisetteData {
+ 
+ impl AnisetteData {
+     /// Fetches the data at an anisette server
+-    pub async fn new<T: AnisetteProvider>(provider: &mut AnisetteClient<T>, client_info: LoginClientInfo) -> Result<Self, crate::Error> {
++    pub async fn new<T: AnisetteProvider>(provider: &mut AnisetteClient<T>, mut client_info: LoginClientInfo) -> Result<Self, crate::Error> {
+         let base_headers = provider.get_headers().await?.clone();
++        if let Some((client_description, user_agent)) = provider.provider.akd_client_profile() {
++            client_info.mme_client_info_akd = client_description.to_owned();
++            client_info.akd_user_agent = user_agent.to_owned();
++        }
+ 
+         Ok(AnisetteData { base_headers, client_info })
+     }
+diff --git a/omnisette/src/lib.rs b/omnisette/src/lib.rs
+index 131b7d5..1ada292 100644
+--- a/omnisette/src/lib.rs
++++ b/omnisette/src/lib.rs
+@@ -69,9 +69,13 @@ pub enum AnisetteError {
+ 
+ pub const DEFAULT_ANISETTE_URL: &str = "https://ani.f1sh.me/";
+ 
+-pub const DEFAULT_ANISETTE_URL_V3: &str = "https://ani.sidestore.io";
++pub const DEFAULT_ANISETTE_URL_V3: &str = "https://new.ani.sidestore.io";
+ 
+ pub trait AnisetteProvider {
++    fn akd_client_profile(&self) -> Option<(&str, &str)> {
++        None
++    }
++
+     fn get_anisette_headers(&mut self) -> impl std::future::Future<Output = Result<HashMap<String, String>, AnisetteError>> + Send;
+     fn get_2fa_code(&mut self) -> impl std::future::Future<Output = Result<u32, AnisetteError>> + Send {
+         async {
+diff --git a/omnisette/src/remote_anisette_v3.rs b/omnisette/src/remote_anisette_v3.rs
+index 4a305f9..8c0c1c0 100644
+--- a/omnisette/src/remote_anisette_v3.rs
++++ b/omnisette/src/remote_anisette_v3.rs
+@@ -86,13 +86,16 @@ pub struct AnisetteState {
+     keychain_identifier: [u8; 16],
+     #[serde(serialize_with = "bin_serialize_opt", deserialize_with = "bin_deserialize_opt")]
+     adi_pb: Option<Vec<u8>>,
++    #[serde(default, skip_serializing_if = "Option::is_none")]
++    client_profile: Option<ProvisioningClientInfo>,
+ }
+ 
+ impl Default for AnisetteState {
+     fn default() -> Self {
+         AnisetteState {
+             keychain_identifier: rand::thread_rng().gen::<[u8; 16]>(),
+-            adi_pb: None
++            adi_pb: None,
++            client_profile: None,
+         }
+     }
+ }
+@@ -173,16 +176,21 @@ impl AnisetteClient {
+         })
+     }
+ 
+-    fn build_apple_request(&self, state: &AnisetteState, mut builder: RequestBuilder) -> RequestBuilder {
++    fn build_apple_request(
++        &self,
++        state: &AnisetteState,
++        mut builder: RequestBuilder,
++        client: &ProvisioningClientInfo,
++    ) -> RequestBuilder {
+         let dt: DateTime<Utc> = Utc::now().round_subsecs(0);
+ 
+         // missing: Connection, Accept-Encdoing
+-        builder = builder.header("User-Agent", &self.login_info.akd_user_agent)
++        builder = builder.header("User-Agent", &client.user_agent)
+             .header("X-Apple-Baa-E", "-10000")
+             .header("X-Apple-I-MD-LU", encode_hex(&state.md_lu()))
+             .header("X-Mme-Device-Id", state.device_id())
+             .header("X-Apple-Baa-Avail", "2")
+-            .header("X-Mme-Client-Info", &self.login_info.mme_client_info)
++            .header("X-Mme-Client-Info", &client.client_info)
+             .header("X-Apple-I-Client-Time", dt.format("%+").to_string())
+             .header("Accept-Language", "en-US,en;q=0.9")
+             .header("X-Apple-Client-App-Name", "akd")
+@@ -253,18 +261,24 @@ impl AnisetteClient {
+         }
+     }
+ 
++    async fn fetch_client_profile(&self) -> Result<ProvisioningClientInfo, AnisetteError> {
++        Ok(make_reqwest()?
++            .get(format!("{}/v3/client_info", self.url))
++            .send().await?.error_for_status()?.json().await?)
++    }
++
+     pub async fn provision(&self, state: &mut AnisetteState) -> Result<(), AnisetteError> {
+         debug!("Provisioning Anisette");
+         let http_client = make_reqwest()?;
+-        let resp = self.build_apple_request(&state, http_client.get("https://gsa.apple.com/grandslam/GsService2/lookup"))
+-            .send().await?;
++        let client = self.fetch_client_profile().await?;
++        let resp = self.build_apple_request(state, http_client.get("https://gsa.apple.com/grandslam/GsService2/lookup"), &client)
++            .send().await?.error_for_status()?;
+         let text = resp.text().await?;
+ 
+         let protocol_val = plist::Value::from_reader(Cursor::new(text.as_str()))?;
+-        let urls = protocol_val.as_dictionary().unwrap().get("urls").unwrap().as_dictionary().unwrap();
+-
+-        let start_provisioning_url = urls.get("midStartProvisioning").unwrap().as_string().unwrap();
+-        let end_provisioning_url = urls.get("midFinishProvisioning").unwrap().as_string().unwrap();
++        let urls = provisioning_dictionary(&protocol_val, "lookup", "urls")?;
++        let start_provisioning_url = provisioning_field(urls, "lookup", "midStartProvisioning")?;
++        let end_provisioning_url = provisioning_field(urls, "lookup", "midFinishProvisioning")?;
+         debug!("Got provisioning urls: {} and {}", start_provisioning_url, end_provisioning_url);
+ 
+         let provision_ws_url = format!("{}/v3/provisioning_session", self.url).replace("https://", "wss://");
+@@ -287,9 +301,7 @@ impl AnisetteClient {
+         }
+ 
+         loop {
+-            let Some(Ok(data)) = connection.next().await else {
+-                continue
+-            };
++            let data = connection.next().await.ok_or(AnisetteError::AnisetteNotProvisioned)??;
+             if data.is_text() {
+                 let txt = data.to_text().unwrap();
+                 let msg: ProvisionInput = serde_json::from_str(txt)?;
+@@ -305,14 +317,14 @@ impl AnisetteClient {
+                     ProvisionInput::GiveStartProvisioningData => {
+                         let http_client = make_reqwest()?;
+                         let body_data = ProvisionBodyData { header: Dictionary::new(), request: Dictionary::new() };
+-                        let resp = self.build_apple_request(state, http_client.post(start_provisioning_url))
++                        let resp = self.build_apple_request(state, http_client.post(start_provisioning_url), &client)
+                             .body(plist_to_string(&body_data)?)
+-                            .send().await?;
++                            .send().await?.error_for_status()?;
+                         let text = resp.text().await?;
+ 
+                         let protocol_val = plist::Value::from_reader(Cursor::new(text.as_str()))?;
+-                        let spim = protocol_val.as_dictionary().unwrap().get("Response").unwrap().as_dictionary().unwrap()
+-                            .get("spim").unwrap().as_string().unwrap();
++                        let response = provisioning_dictionary(&protocol_val, "start", "Response")?;
++                        let spim = provisioning_field(response, "start", "spim")?;
+ 
+                         debug!("GiveStartProvisioningData");
+                         #[derive(Serialize)]
+@@ -325,13 +337,13 @@ impl AnisetteClient {
+                     ProvisionInput::GiveEndProvisioningData { cpim } => {
+                         let http_client = make_reqwest()?;
+                         let body_data = ProvisionBodyData { header: Dictionary::new(), request: Dictionary::from_iter([("cpim", cpim)].into_iter()) };
+-                        let resp = self.build_apple_request(state, http_client.post(end_provisioning_url))
++                        let resp = self.build_apple_request(state, http_client.post(end_provisioning_url), &client)
+                             .body(plist_to_string(&body_data)?)
+-                            .send().await?;
++                            .send().await?.error_for_status()?;
+                         let text = resp.text().await?;
+ 
+                         let protocol_val = plist::Value::from_reader(Cursor::new(text.as_str()))?;
+-                        let response = protocol_val.as_dictionary().unwrap().get("Response").unwrap().as_dictionary().unwrap();
++                        let response = provisioning_dictionary(&protocol_val, "finish", "Response")?;
+ 
+                         debug!("GiveEndProvisioningData");
+ 
+@@ -341,27 +353,56 @@ impl AnisetteClient {
+                             tk: &'t str,
+                         }
+                         let end_provisioning = EndProvisioning {
+-                            ptm: response.get("ptm").unwrap().as_string().unwrap(),
+-                            tk: response.get("tk").unwrap().as_string().unwrap(),
++                            ptm: provisioning_field(response, "finish", "ptm")?,
++                            tk: provisioning_field(response, "finish", "tk")?,
+                         };
+                         connection.send(Message::Text(serde_json::to_string(&end_provisioning)?)).await?;
+                     },
+                     ProvisionInput::ProvisioningSuccess { adi_pb } => {
+                         debug!("ProvisioningSuccess");
+                         state.adi_pb = Some(base64_decode(&adi_pb));
++                        state.client_profile = Some(client);
+                         connection.close(None).await?;
+-                        break;
++                        return Ok(());
+                     }
+                 }
+             } else if data.is_close() {
+-                break;
++                return Err(AnisetteError::AnisetteNotProvisioned);
+             }
+         }
+-
+-        Ok(())
+     }
+ }
+ 
++#[derive(Deserialize, Serialize)]
++struct ProvisioningClientInfo {
++    client_info: String,
++    user_agent: String,
++}
++
++fn provisioning_dictionary<'a>(
++    value: &'a plist::Value,
++    stage: &str,
++    name: &str,
++) -> Result<&'a Dictionary, AnisetteError> {
++    value
++        .as_dictionary()
++        .and_then(|dict| dict.get(name))
++        .and_then(plist::Value::as_dictionary)
++        .ok_or_else(|| anyhow::anyhow!("Apple provisioning {stage} response is missing the {name} dictionary").into())
++}
++
++fn provisioning_field<'a>(
++    value: &'a Dictionary,
++    stage: &str,
++    name: &str,
++) -> Result<&'a str, AnisetteError> {
++    value
++        .get(name)
++        .and_then(plist::Value::as_string)
++        .filter(|field| !field.is_empty())
++        .ok_or_else(|| anyhow::anyhow!("Apple provisioning {stage} response is missing the {name} field").into())
++}
++
+ 
+ pub struct RemoteAnisetteProviderV3 {
+     client_url: String,
+@@ -384,6 +425,11 @@ impl RemoteAnisetteProviderV3 {
+ }
+ 
+ impl AnisetteProvider for RemoteAnisetteProviderV3 {
++    fn akd_client_profile(&self) -> Option<(&str, &str)> {
++        let profile = self.state.as_ref()?.client_profile.as_ref()?;
++        Some((&profile.client_info, &profile.user_agent))
++    }
++
+     async fn get_anisette_headers(&mut self) -> Result<HashMap<String, String>, AnisetteError> {
+         if self.client.is_none() {
+             self.client = Some(AnisetteClient::new(self.client_url.clone(), self.info.clone()).await?);
+@@ -405,6 +451,10 @@ impl AnisetteProvider for RemoteAnisetteProviderV3 {
+         if !state.is_provisioned() {
+             client.provision(state).await?;
+             plist::to_file_xml(&config_path, state)?;
++        } else if state.client_profile.is_none() {
++            // Earlier alpha builds provisioned with this profile without saving it.
++            state.client_profile = Some(client.fetch_client_profile().await?);
++            plist::to_file_xml(&config_path, state)?;
+         }
+         let data = match client.get_headers(&state).await {
+             Ok(data) => data,
+@@ -414,7 +464,9 @@ impl AnisetteProvider for RemoteAnisetteProviderV3 {
+                     client.provision(state).await?;
+                     plist::to_file_xml(config_path, state)?;
+                     client.get_headers(&state).await?
+-                } else { panic!() }
++                } else {
++                    return Err(err);
++                }
+             },
+         };
+         Ok(data.get_headers())

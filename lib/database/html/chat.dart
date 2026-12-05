@@ -500,7 +500,11 @@ class Chat {
 
   bool get isTextForwarding => guid.startsWith("SMS");
 
-  bool get isSMS => false;
+  static const localSmsGuidPrefix = 'local-sms:';
+
+  bool get isLocalSms => guid.startsWith(localSmsGuidPrefix);
+
+  bool get isSMS => isLocalSms;
 
   bool get isIMessage => !isTextForwarding && !isSMS;
 

@@ -1,0 +1,27 @@
+// Applied only by build-alpha.ps1. The ordinary builds still compile Rust.
+def stockRustBuildDir = gradle.startParameter.projectProperties.get('openBubblesStockRustBuildDir')
+
+gradle.beforeProject { project ->
+    if (project.path == ':rust_lib_bluebubbles') {
+        project.layout.buildDirectory.set(project.file(stockRustBuildDir))
+    }
+    if (project.path == ':app') {
+        project.pluginManager.withPlugin('com.android.application') {
+            project.androidComponents.finalizeDsl { android ->
+                def abiFilters = android.productFlavors.getByName('alpha').ndk.abiFilters
+                abiFilters.clear()
+                abiFilters.add('arm64-v8a')
+                android.packaging.jniLibs.keepDebugSymbols.add('**/librust_lib_bluebubbles.so')
+            }
+        }
+    }
+}
+
+gradle.projectsEvaluated {
+    def rustProject = gradle.rootProject.findProject(':rust_lib_bluebubbles')
+    if (rustProject != null) {
+        rustProject.tasks.named('cargokitCargoBuildRust_lib_bluebubblesDebug').configure {
+            enabled = false
+        }
+    }
+}

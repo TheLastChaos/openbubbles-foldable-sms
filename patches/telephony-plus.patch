@@ -1,0 +1,690 @@
+diff --git a/android/src/main/AndroidManifest.xml b/android/src/main/AndroidManifest.xml
+index 0930d7a..634ca96 100644
+--- a/android/src/main/AndroidManifest.xml
++++ b/android/src/main/AndroidManifest.xml
+@@ -1,3 +1,8 @@
+ <manifest xmlns:android="http://schemas.android.com/apk/res/android"
+   package="com.bluebubbles.telephony_plus">
++  <application>
++    <receiver
++      android:name="com.bluebubbles.telephony_plus.send.SmsSentReceiver"
++      android:exported="false" />
++  </application>
+ </manifest>
+diff --git a/android/src/main/kotlin/com/bluebubbles/telephony_plus/TelephonyPlusPlugin.kt b/android/src/main/kotlin/com/bluebubbles/telephony_plus/TelephonyPlusPlugin.kt
+index b966d83..eca235c 100644
+--- a/android/src/main/kotlin/com/bluebubbles/telephony_plus/TelephonyPlusPlugin.kt
++++ b/android/src/main/kotlin/com/bluebubbles/telephony_plus/TelephonyPlusPlugin.kt
+@@ -1,21 +1,25 @@
+ package com.bluebubbles.telephony_plus
+ 
+ import android.annotation.SuppressLint
+-import android.content.BroadcastReceiver
+ import android.content.Context
+ import android.content.Intent
+-import android.content.IntentFilter
+ import android.provider.Telephony
+ import android.telephony.TelephonyManager
+-import android.util.Log
+ import com.bluebubbles.telephony_plus.query.MessageQuery
+ import com.bluebubbles.telephony_plus.query.RecipientQuery
++import com.bluebubbles.telephony_plus.query.SmsStore
+ import com.bluebubbles.telephony_plus.query.ThreadQuery
+-import com.bluebubbles.telephony_plus.send.SendMessage
++import com.bluebubbles.telephony_plus.send.SendSms
+ import io.flutter.embedding.engine.plugins.FlutterPlugin
++import io.flutter.plugin.common.EventChannel
+ import io.flutter.plugin.common.MethodCall
+ import io.flutter.plugin.common.MethodChannel
+ import io.flutter.plugin.common.MethodChannel.MethodCallHandler
++import kotlinx.coroutines.CoroutineScope
++import kotlinx.coroutines.Dispatchers
++import kotlinx.coroutines.Job
++import kotlinx.coroutines.cancel
++import kotlinx.coroutines.launch
+ 
+ 
+ /** TelephonyPlusPlugin */
+@@ -24,19 +28,41 @@ class TelephonyPlusPlugin: FlutterPlugin, MethodCallHandler {
+   ///
+   /// This local reference serves to register the plugin with the Flutter Engine and unregister it
+   /// when the Flutter Engine is detached from the Activity
+-  private lateinit var channel : MethodChannel
+-  private lateinit var context : Context
++  private lateinit var channel: MethodChannel
++  private lateinit var smsChanges: EventChannel
++  private lateinit var smsStore: SmsStore
++  private lateinit var smsQueryScope: CoroutineScope
++  private lateinit var context: Context
+ 
+   override fun onAttachedToEngine(flutterPluginBinding: FlutterPlugin.FlutterPluginBinding) {
++    context = flutterPluginBinding.applicationContext
++    smsStore = SmsStore(context)
++    smsQueryScope = CoroutineScope(Dispatchers.IO + Job())
++    smsChanges = EventChannel(flutterPluginBinding.binaryMessenger, "telephony_plus/sms_changes")
++    smsChanges.setStreamHandler(smsStore)
+     channel = MethodChannel(flutterPluginBinding.binaryMessenger, "telephony_plus")
+     channel.setMethodCallHandler(this)
+-    context = flutterPluginBinding.applicationContext
+   }
+ 
+   @SuppressLint("MissingPermission")
+   override fun onMethodCall(call: MethodCall, result: MethodChannel.Result) {
+     if (call.method == "message-query") {
+       MessageQuery().query(context, call, result)
++    } else if (call.method == "sms-query") {
++      val since = call.argument<Number>("since")?.toLong()
++      smsQueryScope.launch {
++        try {
++          result.success(smsStore.query(since))
++        } catch (_: SecurityException) {
++          result.error("sms-permission", "Allow SMS permission to read message history.", null)
++        } catch (_: Exception) {
++          result.error("sms-query", "Android could not read SMS history.", null)
++        }
++      }
++    } else if (call.method == "sms-normalize-address") {
++      result.success(smsStore.normalizeAddress(call.arguments as String))
++    } else if (call.method == "send-sms") {
++      SendSms.send(context, call, result)
+     } else if (call.method == "thread-query") {
+       ThreadQuery().query(context, result)
+     } else if (call.method == "recipient-query") {
+@@ -45,7 +71,7 @@ class TelephonyPlusPlugin: FlutterPlugin, MethodCallHandler {
+         RecipientQuery().query(context, result, list.joinToString(" "))
+       }
+     } else if (call.method == "send-message") {
+-      SendMessage().sendMessage(context, call, result)
++      result.error("mms-disabled", "This build supports text-only SMS.", null)
+     } else if (call.method == "set-default-app") {
+       val intent = Intent(Telephony.Sms.Intents.ACTION_CHANGE_DEFAULT)
+       intent.putExtra(
+@@ -63,5 +89,8 @@ class TelephonyPlusPlugin: FlutterPlugin, MethodCallHandler {
+ 
+   override fun onDetachedFromEngine(binding: FlutterPlugin.FlutterPluginBinding) {
+     channel.setMethodCallHandler(null)
++    smsChanges.setStreamHandler(null)
++    smsStore.onCancel(null)
++    smsQueryScope.cancel()
+   }
+ }
+diff --git a/lib/src/models/sms_message.dart b/lib/src/models/sms_message.dart
+index b1107d5..73532e3 100644
+--- a/lib/src/models/sms_message.dart
++++ b/lib/src/models/sms_message.dart
+@@ -3,6 +3,7 @@ import 'package:telephony_plus/src/models/message_impl.dart';
+ class SmsMessage extends Message {
+   /// The body of the message.
+   String? body;
++  final String? normalizedAddress;
+   /// Error code associated with sending or receiving this message
+   int? errorCode;
+   /// The protocol identifier code.
+@@ -16,6 +17,7 @@ class SmsMessage extends Message {
+     required super.id,
+     super.address,
+     this.body,
++    this.normalizedAddress,
+     super.creator,
+     super.date,
+     super.dateSent,
+@@ -39,6 +41,7 @@ class SmsMessage extends Message {
+       id: json['_id'],
+       address: json['address'],
+       body: json['body'],
++      normalizedAddress: json['normalized_address'],
+       creator: json['creator'],
+       date: json['date'] == null ? null : DateTime.fromMillisecondsSinceEpoch(json['date']),
+       dateSent: json['date_sent'] == null ? null : DateTime.fromMillisecondsSinceEpoch(json['date_sent']),
+diff --git a/lib/telephony_plus.dart b/lib/telephony_plus.dart
+index 9645d2e..f61221a 100644
+--- a/lib/telephony_plus.dart
++++ b/lib/telephony_plus.dart
+@@ -6,9 +6,11 @@ import 'package:permission_handler/permission_handler.dart';
+ import 'src/models/attachment.dart';
+ import 'src/models/message_impl.dart';
+ import 'src/models/recipient.dart';
++import 'src/models/sms_message.dart';
+ import 'src/models/thread.dart';
+ import 'telephony_plus_platform_interface.dart';
+ 
++export 'src/models/message_impl.dart' show MessageType;
+ export 'src/models/mms_message.dart';
+ export 'src/models/sms_message.dart';
+ 
+@@ -19,6 +21,16 @@ class TelephonyPlus {
+     return TelephonyPlusPlatform.instance.queryMessages(threadId: threadId, getMmsAddress: getMmsAddress, getMmsData: getMmsData);
+   }
+ 
++  Future<List<SmsMessage>> querySmsMessages({DateTime? since}) {
++    return TelephonyPlusPlatform.instance.querySmsMessages(since: since);
++  }
++
++  Stream<void> get smsChanges => TelephonyPlusPlatform.instance.smsChanges;
++
++  Future<String> normalizeSmsAddress(String address) {
++    return TelephonyPlusPlatform.instance.normalizeSmsAddress(address);
++  }
++
+   Future<List<Thread>> queryThreads() {
+     return TelephonyPlusPlatform.instance.queryThreads();
+   }
+diff --git a/lib/telephony_plus_method_channel.dart b/lib/telephony_plus_method_channel.dart
+index bebec19..b8b728d 100644
+--- a/lib/telephony_plus_method_channel.dart
++++ b/lib/telephony_plus_method_channel.dart
+@@ -4,6 +4,7 @@ import 'package:flutter/services.dart';
+ import 'src/models/attachment.dart';
+ import 'src/models/message_impl.dart';
+ import 'src/models/recipient.dart';
++import 'src/models/sms_message.dart';
+ import 'src/models/thread.dart';
+ import 'telephony_plus_platform_interface.dart';
+ 
+@@ -43,6 +44,24 @@ class MethodChannelTelephonyPlus extends TelephonyPlusPlatform {
+     return response.map((e) => Message.fromMap(e.cast<String, dynamic>())).toList();
+   }
+ 
++  @override
++  Future<List<SmsMessage>> querySmsMessages({DateTime? since}) async {
++    final response = await methodChannel.invokeListMethod<Map>(
++      'sms-query',
++      {'since': since?.millisecondsSinceEpoch},
++    );
++    return (response ?? []).map((row) => SmsMessage.fromMap(row.cast<String, dynamic>())).toList();
++  }
++
++  @override
++  late final Stream<void> smsChanges =
++      const EventChannel('telephony_plus/sms_changes').receiveBroadcastStream().map<void>((_) {});
++
++  @override
++  Future<String> normalizeSmsAddress(String address) async {
++    return await methodChannel.invokeMethod<String>('sms-normalize-address', address) ?? address;
++  }
++
+   @override
+   Future<List<Thread>> queryThreads() async {
+     final List response = await methodChannel.invokeMethod('thread-query') ?? [];
+@@ -57,7 +76,7 @@ class MethodChannelTelephonyPlus extends TelephonyPlusPlatform {
+ 
+   @override
+   Future<int> sendSMS({required String address, required String message, int? threadId}) async {
+-    return await methodChannel.invokeMethod('send-message', {'addresses': [address], 'message': message, 'threadId': threadId});
++    return await methodChannel.invokeMethod('send-sms', {'address': address, 'message': message});
+   }
+ 
+   @override
+diff --git a/lib/telephony_plus_platform_interface.dart b/lib/telephony_plus_platform_interface.dart
+index 1622470..048eeb0 100644
+--- a/lib/telephony_plus_platform_interface.dart
++++ b/lib/telephony_plus_platform_interface.dart
+@@ -3,6 +3,7 @@ import 'package:plugin_platform_interface/plugin_platform_interface.dart';
+ import 'src/models/attachment.dart';
+ import 'src/models/message_impl.dart';
+ import 'src/models/recipient.dart';
++import 'src/models/sms_message.dart';
+ import 'src/models/thread.dart';
+ import 'telephony_plus_method_channel.dart';
+ 
+@@ -33,6 +34,14 @@ abstract class TelephonyPlusPlatform extends PlatformInterface {
+     throw UnimplementedError('queryMessages() has not been implemented.');
+   }
+ 
++  Future<List<SmsMessage>> querySmsMessages({DateTime? since}) {
++    throw UnimplementedError('querySmsMessages() has not been implemented.');
++  }
++
++  Stream<void> get smsChanges => const Stream<void>.empty();
++
++  Future<String> normalizeSmsAddress(String address) async => address;
++
+   Future<List<Thread>> queryThreads() {
+     throw UnimplementedError('queryThreads() has not been implemented.');
+   }
+diff --git a/test/telephony_plus_method_channel_test.dart b/test/telephony_plus_method_channel_test.dart
+index ad4f9fa..921743b 100644
+--- a/test/telephony_plus_method_channel_test.dart
++++ b/test/telephony_plus_method_channel_test.dart
+@@ -1,24 +1,130 @@
++import 'dart:async';
++
+ import 'package:flutter/services.dart';
+ import 'package:flutter_test/flutter_test.dart';
+-import 'package:telephony_plus/telephony_plus_method_channel.dart';
++import 'package:telephony_plus/src/models/message_impl.dart';
++import 'package:telephony_plus/telephony_plus.dart';
+ 
+ void main() {
+-  MethodChannelTelephonyPlus platform = MethodChannelTelephonyPlus();
+-  const MethodChannel channel = MethodChannel('telephony_plus');
+-
+   TestWidgetsFlutterBinding.ensureInitialized();
+ 
+-  setUp(() {
+-    channel.setMockMethodCallHandler((MethodCall methodCall) async {
+-      return '42';
++  final messenger =
++      TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
++  final telephony = TelephonyPlus();
++  const methods = MethodChannel('telephony_plus');
++  const smsChanges = MethodChannel('telephony_plus/sms_changes');
++
++  tearDown(() {
++    messenger.setMockMethodCallHandler(methods, null);
++    messenger.setMockMethodCallHandler(smsChanges, null);
++  });
++
++  test('uses the text-only SMS method for a first message and a reply', () async {
++    final calls = <MethodCall>[];
++    messenger.setMockMethodCallHandler(methods, (call) async {
++      calls.add(call);
++      return -1;
+     });
++
++    expect(
++      await telephony.sendSMS(address: '+420777123456', message: 'Hello'),
++      -1,
++    );
++    expect(
++      await telephony.sendSMS(
++        address: '+420777123456',
++        message: 'Thanks for replying',
++        threadId: 42,
++      ),
++      -1,
++    );
++
++    expect(calls.map((call) => call.method), ['send-sms', 'send-sms']);
++    expect(calls.map((call) => call.arguments), [
++      {'address': '+420777123456', 'message': 'Hello'},
++      {'address': '+420777123456', 'message': 'Thanks for replying'},
++    ]);
+   });
+ 
+-  tearDown(() {
+-    channel.setMockMethodCallHandler(null);
++  test('returns the Android SMS failure status unchanged', () async {
++    messenger.setMockMethodCallHandler(methods, (_) async => 4);
++
++    expect(
++      await telephony.sendSMS(address: '+420777123456', message: 'Hello'),
++      4,
++    );
+   });
+ 
+-  test('getPlatformVersion', () async {
+-    expect(await platform.getPlatformVersion(), '42');
++  test('decodes both directions from the Android SMS store', () async {
++    const timestamp = 1770000000000;
++    final since = DateTime.fromMillisecondsSinceEpoch(timestamp);
++    messenger.setMockMethodCallHandler(methods, (call) async {
++      expect(call.method, 'sms-query');
++      expect(call.arguments, {'since': timestamp});
++      return [
++        {
++          '_id': 2147483650,
++          'address': '777 123 456',
++          'normalized_address': '+420777123456',
++          'body': 'Hello',
++          'date': timestamp,
++          'read': 1,
++          'thread_id': 42,
++          'type': 2,
++        },
++        {
++          '_id': 2147483651,
++          'address': '+420777123456',
++          'normalized_address': '+420777123456',
++          'body': 'Hi',
++          'date': timestamp + 1,
++          'read': 0,
++          'thread_id': 42,
++          'type': 1,
++        },
++      ];
++    });
++
++    final history = await telephony.querySmsMessages(since: since);
++
++    expect(history.map((message) => message.id), [2147483650, 2147483651]);
++    expect(history.map((message) => message.type), [
++      MessageType.sent,
++      MessageType.inbox,
++    ]);
++    expect(history.map((message) => message.normalizedAddress), [
++      '+420777123456',
++      '+420777123456',
++    ]);
++    expect(history.map((message) => message.threadId), [42, 42]);
++    expect(history.map((message) => message.body), ['Hello', 'Hi']);
++    expect(history.map((message) => message.read), [true, false]);
++    expect(history.first.date, since);
++  });
++
++  test('notifies listeners when Android updates its SMS store', () async {
++    final listening = Completer<void>();
++    final received = Completer<void>();
++    final canceled = Completer<void>();
++    messenger.setMockMethodCallHandler(smsChanges, (call) async {
++      if (call.method == 'listen') listening.complete();
++      if (call.method == 'cancel') canceled.complete();
++      return null;
++    });
++
++    final subscription = telephony.smsChanges.listen((_) => received.complete());
++    try {
++      await listening.future;
++      await messenger.handlePlatformMessage(
++        smsChanges.name,
++        const StandardMethodCodec().encodeSuccessEnvelope(null),
++        null,
++      );
++      await received.future;
++    } finally {
++      await subscription.cancel();
++    }
++
++    await canceled.future;
+   });
+ }
+diff --git a/test/telephony_plus_test.dart b/test/telephony_plus_test.dart
+index 573380d..0b6fadf 100644
+--- a/test/telephony_plus_test.dart
++++ b/test/telephony_plus_test.dart
+@@ -1,29 +1,12 @@
+ import 'package:flutter_test/flutter_test.dart';
+-import 'package:telephony_plus/telephony_plus.dart';
+-import 'package:telephony_plus/telephony_plus_platform_interface.dart';
+ import 'package:telephony_plus/telephony_plus_method_channel.dart';
+-import 'package:plugin_platform_interface/plugin_platform_interface.dart';
+-
+-class MockTelephonyPlusPlatform
+-    with MockPlatformInterfaceMixin
+-    implements TelephonyPlusPlatform {
+-
+-  @override
+-  Future<String?> getPlatformVersion() => Future.value('42');
+-}
++import 'package:telephony_plus/telephony_plus_platform_interface.dart';
+ 
+ void main() {
+-  final TelephonyPlusPlatform initialPlatform = TelephonyPlusPlatform.instance;
+-
+   test('$MethodChannelTelephonyPlus is the default instance', () {
+-    expect(initialPlatform, isInstanceOf<MethodChannelTelephonyPlus>());
+-  });
+-
+-  test('getPlatformVersion', () async {
+-    TelephonyPlus telephonyPlusPlugin = TelephonyPlus();
+-    MockTelephonyPlusPlatform fakePlatform = MockTelephonyPlusPlatform();
+-    TelephonyPlusPlatform.instance = fakePlatform;
+-
+-    expect(await telephonyPlusPlugin.getPlatformVersion(), '42');
++    expect(
++      TelephonyPlusPlatform.instance,
++      isInstanceOf<MethodChannelTelephonyPlus>(),
++    );
+   });
+ }
+diff --git a/android/src/main/kotlin/com/bluebubbles/telephony_plus/query/SmsStore.kt b/android/src/main/kotlin/com/bluebubbles/telephony_plus/query/SmsStore.kt
+new file mode 100644
+index 0000000..859d632
+--- /dev/null
++++ b/android/src/main/kotlin/com/bluebubbles/telephony_plus/query/SmsStore.kt
+@@ -0,0 +1,109 @@
++package com.bluebubbles.telephony_plus.query
++
++import android.content.Context
++import android.database.ContentObserver
++import android.os.Handler
++import android.os.Looper
++import android.provider.Telephony
++import android.telephony.PhoneNumberUtils
++import android.telephony.SubscriptionManager
++import android.telephony.TelephonyManager
++import io.flutter.plugin.common.EventChannel
++import java.util.Locale
++
++class SmsStore(private val context: Context) : EventChannel.StreamHandler {
++    private val resolver = context.contentResolver
++    private var observer: ContentObserver? = null
++
++    override fun onListen(arguments: Any?, events: EventChannel.EventSink) {
++        onCancel(null)
++        val listener = object : ContentObserver(Handler(Looper.getMainLooper())) {
++            override fun onChange(selfChange: Boolean) {
++                events.success(null)
++            }
++        }
++        try {
++            observer = listener
++            resolver.registerContentObserver(Telephony.Sms.CONTENT_URI, true, listener)
++            resolver.registerContentObserver(Telephony.MmsSms.CONTENT_URI, true, listener)
++            events.success(null)
++        } catch (_: SecurityException) {
++            onCancel(null)
++            events.error("sms-permission", "Allow SMS permission to read message history.", null)
++        }
++    }
++
++    override fun onCancel(arguments: Any?) {
++        observer?.let(resolver::unregisterContentObserver)
++        observer = null
++    }
++
++    fun normalizeAddress(address: String): String = normalizeAddress(address.trim(), country())
++
++    private fun country(): String {
++        val telephony = context.getSystemService(Context.TELEPHONY_SERVICE) as? TelephonyManager
++        val smsCountry = runCatching {
++            val subscription = SubscriptionManager.getDefaultSmsSubscriptionId()
++            if (subscription >= 0) {
++                telephony?.createForSubscriptionId(subscription)?.simCountryIso
++            } else {
++                null
++            }
++        }.getOrNull().orEmpty()
++        val simCountry = runCatching { telephony?.simCountryIso }.getOrNull().orEmpty()
++        val networkCountry = runCatching { telephony?.networkCountryIso }.getOrNull().orEmpty()
++        return smsCountry.ifEmpty { simCountry }
++            .ifEmpty { networkCountry }
++            .ifEmpty { Locale.getDefault().country }
++            .uppercase(Locale.ROOT)
++    }
++
++    private fun normalizeAddress(address: String, country: String): String {
++        if (!address.matches(phoneNumber)) return address
++        return PhoneNumberUtils.formatNumberToE164(address, country)
++            ?: PhoneNumberUtils.normalizeNumber(address)
++    }
++
++    fun query(since: Long?): List<Map<String, Any>> {
++        val projection = arrayOf("_id", "address", "body", "date", "read", "thread_id", "type")
++        val selection = "type IN (?, ?)" + if (since == null) "" else " AND date >= ?"
++        val args = mutableListOf(
++            Telephony.Sms.MESSAGE_TYPE_INBOX.toString(),
++            Telephony.Sms.MESSAGE_TYPE_SENT.toString()
++        )
++        since?.let { args.add(it.toString()) }
++        val country = country()
++        val normalizedAddresses = mutableMapOf<String, String>()
++
++        return resolver.query(
++            Telephony.Sms.CONTENT_URI,
++            projection,
++            selection,
++            args.toTypedArray(),
++            "date ASC, _id ASC"
++        )?.use { cursor ->
++            val messages = mutableListOf<Map<String, Any>>()
++            while (cursor.moveToNext()) {
++                val address = cursor.getString(1)?.trim()?.takeIf { it.isNotEmpty() } ?: continue
++                val body = cursor.getString(2) ?: continue
++                messages.add(mapOf(
++                    "_id" to cursor.getLong(0),
++                    "address" to address,
++                    "normalized_address" to normalizedAddresses.getOrPut(address) {
++                        normalizeAddress(address, country)
++                    },
++                    "body" to body,
++                    "date" to cursor.getLong(3),
++                    "read" to cursor.getInt(4),
++                    "thread_id" to cursor.getLong(5),
++                    "type" to cursor.getInt(6)
++                ))
++            }
++            messages
++        } ?: emptyList()
++    }
++
++    private companion object {
++        val phoneNumber = Regex("[+0-9() .-]+")
++    }
++}
+diff --git a/android/src/main/kotlin/com/bluebubbles/telephony_plus/send/SendSms.kt b/android/src/main/kotlin/com/bluebubbles/telephony_plus/send/SendSms.kt
+new file mode 100644
+index 0000000..2de627f
+--- /dev/null
++++ b/android/src/main/kotlin/com/bluebubbles/telephony_plus/send/SendSms.kt
+@@ -0,0 +1,140 @@
++package com.bluebubbles.telephony_plus.send
++
++import android.Manifest
++import android.app.Activity
++import android.app.PendingIntent
++import android.content.BroadcastReceiver
++import android.content.ContentValues
++import android.content.Context
++import android.content.Intent
++import android.content.pm.PackageManager
++import android.net.Uri
++import android.os.Build
++import android.os.Handler
++import android.os.Looper
++import android.os.Process
++import android.provider.Telephony
++import android.telephony.SmsManager
++import android.util.Log
++import io.flutter.plugin.common.MethodCall
++import io.flutter.plugin.common.MethodChannel.Result
++import java.util.UUID
++
++private const val EXTRA_REQUEST_ID = "requestId"
++private const val SEND_TIMEOUT = 99999999
++
++object SendSms {
++    private class PendingSend(
++        val result: Result,
++        val timeout: Runnable,
++        val recordSent: () -> Unit,
++        var partsRemaining: Int,
++    ) {
++        val sentIntents = ArrayList<PendingIntent>(partsRemaining)
++        var status = Activity.RESULT_OK
++    }
++
++    // The method channel, broadcast receiver and timeout callback run on the main thread.
++    private val handler = Handler(Looper.getMainLooper())
++    private val pendingSends = mutableMapOf<String, PendingSend>()
++
++    @Suppress("DEPRECATION")
++    fun send(context: Context, call: MethodCall, result: Result) {
++        val address = call.argument<String>("address")
++        val message = call.argument<String>("message")
++        if (address.isNullOrBlank() || message.isNullOrBlank()) {
++            result.error("invalid_sms", "An SMS needs a phone number and message.", null)
++            return
++        }
++        val permission = context.checkPermission(Manifest.permission.SEND_SMS, Process.myPid(), Process.myUid())
++        if (permission != PackageManager.PERMISSION_GRANTED) {
++            result.error("sms_permission", "Allow SMS permission to send a text message.", null)
++            return
++        }
++
++        val appContext = context.applicationContext
++        val requestId = UUID.randomUUID().toString()
++        try {
++            val smsManager = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
++                appContext.getSystemService(SmsManager::class.java)
++            } else {
++                SmsManager.getDefault()
++            }
++            if (smsManager == null) {
++                result.success(SmsManager.RESULT_ERROR_NO_SERVICE)
++                return
++            }
++
++            val parts = smsManager.divideMessage(message)
++            val isDefaultSmsApp = Telephony.Sms.getDefaultSmsPackage(appContext) == appContext.packageName
++            val pending = PendingSend(result, Runnable { finish(requestId, SEND_TIMEOUT) }, {
++                // Android stores successful sends for non-default apps.
++                if (isDefaultSmsApp) recordSent(appContext, address, message)
++            }, parts.size)
++            pendingSends[requestId] = pending
++
++            for (index in parts.indices) {
++                val intent = Intent(appContext, SmsSentReceiver::class.java)
++                    .setData(Uri.parse("sms-result:$requestId/$index"))
++                    .putExtra(EXTRA_REQUEST_ID, requestId)
++                pending.sentIntents.add(PendingIntent.getBroadcast(
++                    appContext, 0, intent, PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_ONE_SHOT,
++                ))
++            }
++            handler.postDelayed(pending.timeout, 30_000)
++
++            if (parts.size == 1) {
++                smsManager.sendTextMessage(address, null, parts[0], pending.sentIntents[0], null)
++            } else {
++                smsManager.sendMultipartTextMessage(address, null, parts, pending.sentIntents, null)
++            }
++        } catch (_: SecurityException) {
++            removePending(requestId)
++            result.error("sms_permission", "Allow SMS permission to send a text message.", null)
++        } catch (_: RuntimeException) {
++            removePending(requestId)
++            result.success(SmsManager.RESULT_ERROR_GENERIC_FAILURE)
++        }
++    }
++
++    internal fun completePart(requestId: String, status: Int) {
++        val pending = pendingSends[requestId] ?: return
++        if (pending.status == Activity.RESULT_OK) pending.status = status
++        pending.partsRemaining--
++        if (pending.partsRemaining == 0) finish(requestId, pending.status)
++    }
++
++    private fun finish(requestId: String, status: Int) {
++        val pending = removePending(requestId) ?: return
++        if (status == Activity.RESULT_OK) pending.recordSent()
++        pending.result.success(status)
++    }
++
++    private fun removePending(requestId: String): PendingSend? {
++        val pending = pendingSends.remove(requestId) ?: return null
++        handler.removeCallbacks(pending.timeout)
++        pending.sentIntents.forEach { it.cancel() }
++        return pending
++    }
++
++    private fun recordSent(context: Context, address: String, message: String) {
++        val values = ContentValues().apply {
++            put(Telephony.Sms.ADDRESS, address)
++            put(Telephony.Sms.BODY, message)
++            put(Telephony.Sms.DATE, System.currentTimeMillis())
++            put(Telephony.Sms.READ, 1)
++        }
++        try {
++            context.contentResolver.insert(Telephony.Sms.Sent.CONTENT_URI, values)
++        } catch (_: RuntimeException) {
++            Log.w("TelephonyPlus", "The sent SMS could not be saved to Android history")
++        }
++    }
++}
++
++class SmsSentReceiver : BroadcastReceiver() {
++    override fun onReceive(context: Context, intent: Intent) {
++        val requestId = intent.getStringExtra(EXTRA_REQUEST_ID) ?: return
++        SendSms.completePart(requestId, resultCode)
++    }
++}

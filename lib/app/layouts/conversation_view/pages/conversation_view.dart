@@ -22,12 +22,14 @@ class ConversationView extends StatefulWidget {
     required this.chat,
     this.customService,
     this.fromChatCreator = false,
+    this.openAttachmentPicker = false,
     this.onInit,
   });
 
   final Chat chat;
   final MessagesService? customService;
   final bool fromChatCreator;
+  final bool openAttachmentPicker;
   final void Function()? onInit;
 
   @override
@@ -45,6 +47,9 @@ class ConversationViewState extends OptimizedState<ConversationView> {
 
     Logger.debug("Initializing Conversation View for ${chat.guid}");
     controller.fromChatCreator = widget.fromChatCreator;
+    if (widget.openAttachmentPicker && chat.isIMessage) {
+      controller.showAttachmentPicker = true;
+    }
     cm.setActiveChatSync(chat);
     cm.activeChat!.controller = controller;
     Logger.debug("Conversation View initialized for ${chat.guid}");

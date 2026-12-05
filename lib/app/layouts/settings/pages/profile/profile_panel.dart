@@ -490,6 +490,7 @@ class _ProfilePanelState extends OptimizedState<ProfilePanel> with WidgetsBindin
                         },
                         initialVal: ss.settings.cloudSyncingEnabled.value,
                         title: "Messages in iCloud (BETA)",
+                        subtitle: "Sync iMessage history from iCloud",
                         backgroundColor: tileColor,
                       ),
                       if(ss.settings.cloudSyncingEnabled.value)
@@ -547,7 +548,11 @@ class _ProfilePanelState extends OptimizedState<ProfilePanel> with WidgetsBindin
                             padding: const EdgeInsets.only(bottom: 8.0, left: 15, top: 8.0, right: 15),
                             child: Text(
                               pushService.isSyncing.value ??
-                              ((ss.prefs.getInt("lastSynced") ?? 0) == 0 ? "Not Synced" : "Synced ${buildChatListDateMaterial(DateTime.fromMillisecondsSinceEpoch(ss.prefs.getInt("lastSynced")!))}")
+                              (pushService.cloudSyncFailed.value
+                                ? "iCloud sync stopped. Tap Sync Now to retry."
+                                : (ss.prefs.getInt("lastSynced") ?? 0) == 0
+                                  ? "Not Synced"
+                                  : "Synced ${buildChatListDateMaterial(DateTime.fromMillisecondsSinceEpoch(ss.prefs.getInt("lastSynced")!))}")
                             )
                           ),
                       ),

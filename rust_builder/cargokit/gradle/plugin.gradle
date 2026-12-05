@@ -74,6 +74,11 @@ abstract class CargoKitBuildTask extends DefaultTask {
             environment "CARGOKIT_MIN_SDK_VERSION", minSdkVersion
             environment "CARGOKIT_TARGET_PLATFORMS", targetPlatforms.join(",")
             environment "CARGOKIT_JAVA_HOME", System.properties['java.home']
+            if (Os.isFamily(Os.FAMILY_WINDOWS)) {
+                def properties = new java.util.Properties()
+                project.rootProject.file("local.properties").withInputStream { properties.load(it) }
+                environment "FLUTTER_ROOT", properties.getProperty("flutter.sdk")
+            }
         }
     }
 }
@@ -124,8 +129,8 @@ class CargoKitPlugin implements Plugin<Project> {
 
             def platforms = plugin.getTargetPlatforms().collect()
 
-            // Same thing addFlutterDependencies does in flutter.gradle
-            if (buildType == "debug") {
+            // Keep emulator support for debug builds without an explicit target.
+            if (buildType == "debug" && !plugin.project.hasProperty("target-platform")) {
                 platforms.add("android-x86")
                 platforms.add("android-x64")
             }
@@ -153,6 +158,14 @@ class CargoKitPlugin implements Plugin<Project> {
                     compileSdkVersion = plugin.project.android.compileSdkVersion.substring(8) as int
                     targetPlatforms = platforms
                     pluginFile = CargoKitPlugin.file
+                    doLast {
+                        def nativeLibraries = project.fileTree(cargoOutputDir) {
+                            include "**/lib${project.cargokit.libname}.so"
+                        }
+                        if (nativeLibraries.isEmpty()) {
+                            throw new GradleException("CargoKit produced no lib${project.cargokit.libname}.so in ${cargoOutputDir}")
+                        }
+                    }
                 }
                 def onTask = { newTask ->
                     if (newTask.name == "merge${buildType.capitalize()}NativeLibs") {

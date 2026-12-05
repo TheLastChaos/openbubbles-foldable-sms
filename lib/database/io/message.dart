@@ -396,24 +396,21 @@ class Message {
     pushService.disableOutgoingSms = true;
 
     try {
-      // if we are forwarding, we do not persist to disk. Therefore we don't care about temp guids
-      var attachments = fetchAttachments()!;
-      bool useMMS = chat.participants.length > 1 || attachments.isNotEmpty;
-      int status;
-      if (useMMS) {
-        status = await TelephonyPlus().sendMMS(
-          addresses: chat.participants.map((e) => e.address).filter((e) => e.isPhoneNumber).toList(),
-          message: text?.trim() == "" ? null : text,
-          threadId: chat.telephonyId,
-          attachments: await Future.wait(attachments.map((e) => e!.toTelephony()).toList())
-        );
-      } else {
-        status = await TelephonyPlus().sendSMS(
-          address: chat.participants.first.address,
-          threadId: chat.telephonyId,
-          message: text!,
-        );
-      }
+      final body = text;
+      final canUseSms = chat.participants.length == 1 &&
+          chat.participants.first.address.isPhoneNumber &&
+          body != null &&
+          body.trim().isNotEmpty &&
+          (subject?.trim().isEmpty ?? true) &&
+          !hasAttachments &&
+          (fetchAttachments()?.isEmpty ?? true);
+      final status = canUseSms
+          ? await TelephonyPlus().sendSMS(
+              address: chat.participants.first.address,
+              threadId: chat.telephonyId,
+              message: body,
+            )
+          : null;
       if (status != -1) {
         await (backend as RustPushBackend).confirmSmsSent(this, chat, false);
         hasBeenForwarded = false;
@@ -425,6 +422,9 @@ class Message {
           }
           return;
         } else {
+          if (status == null) {
+            throw UnsupportedError("SMS supports text and one phone number. MMS is disabled.");
+          }
           throw Exception("failed to send sms with status $status!");
         }
       }
@@ -1097,22 +1097,22 @@ class Message {
     );
   }
 
-  void applyFromCloud(api.CloudMessage c, String cloudkitId) {
+  int? applyFromCloud(api.CloudMessage c, String cloudkitId) {
     Logger.info("item ${c.chatId}");
+    final chatIdParts = c.chatId.split(";");
+    final query = Database.chats.query(
+      chatIdParts.length >= 3
+          ? Chat_.chatIdentifier.equals(chatIdParts[2])
+          : Chat_.cloudGuid.equals(c.chatId),
+    ).build();
     Chat? chat;
-    if (c.chatId.contains(";")) {
-      final query = Database.chats.query(Chat_.chatIdentifier.equals(c.chatId.split(";")[2])).build();
-      chat = query.findFirst();
+    try {
+      chat = query.find().firstWhereOrNull((candidate) => candidate.isIMessage && !candidate.isRoutingStub);
+    } finally {
       query.close();
-    } else {
-      final query = Database.chats.query(Chat_.cloudGuid.equals(c.chatId)).build();
-      chat = query.findFirst();
-      query.close();
-      
-      chat ??= Chat.findByRustGuid(c.chatId);
     }
-
-    if (chat?.isRpSms ?? true) return;
+    chat ??= Chat.findByRustGuid(c.chatId);
+    if (chat == null || !chat.isIMessage || chat.isRoutingStub) return null;
 
     Logger.info("Syncing new message");
 
@@ -1185,6 +1185,7 @@ class Message {
     }
     
     save(chat: chat);
+    return id == null ? null : chat.id;
   }
 
   /// Fetch reactions

@@ -140,13 +140,16 @@ class AndroidEnvironment {
     // through dart run.
     final toolTempDir = Platform.environment['CARGOKIT_TOOL_TEMP_DIR'] ?? targetTempDir;
 
+    // OpenSSL invokes these tools through a shell, which treats backslashes as escapes.
+    String shellPath(String value) => Platform.isWindows ? value.replaceAll(r'\', '/') : value;
+
     return {
-      arKey: arValue,
-      ccKey: ccValue,
+      arKey: shellPath(arValue),
+      ccKey: shellPath(ccValue),
       cfFlagsKey: cFlagsValue,
-      cxxKey: cxxValue,
+      cxxKey: shellPath(cxxValue),
       cxxfFlagsKey: cxxFlagsValue,
-      ranlibKey: ranlibValue,
+      ranlibKey: shellPath(ranlibValue),
       rustFlagsKey: rustFlagsValue,
       linkerKey: selfPath,
       // Recognized by main() so we know when we're acting as a wrapper

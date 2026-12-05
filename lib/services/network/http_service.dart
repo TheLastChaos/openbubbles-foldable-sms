@@ -15,6 +15,9 @@ HttpService http = Get.isRegistered<HttpService>() ? Get.find<HttpService>() : G
 class HttpBackend implements BackendService {
   @override
   Future<Chat> createChat(List<String> addresses, AttributedBody? message, String service, {CancelToken? cancelToken, String? existingGuid}) async {
+    if (service == "SMS" && message != null && addresses.length != 1) {
+      throw StateError("SMS supports one recipient.");
+    }
     var response = await http.createChat(addresses, message?.string, service, cancelToken: cancelToken);
     return Chat.fromMap(response.data["data"]);
   }
@@ -90,6 +93,10 @@ class HttpBackend implements BackendService {
   
   @override
   Future<Message> sendMessage(Chat c, Message m, {CancelToken? cancelToken}) async {
+    if (c.isLocalSms || (!c.isIMessage && (c.participants.length != 1 ||
+        m.hasAttachments || (m.subject?.isNotEmpty ?? false) || m.payloadData != null))) {
+      throw StateError("SMS supports plain text to one recipient.");
+    }
     if (m.attributedBody.isNotEmpty) {
       var response = await http.sendMultipart(
         c.guid,
@@ -142,16 +149,19 @@ class HttpBackend implements BackendService {
   
   @override
   Future<Message> sendTapback(Chat chat, Message selected, String reaction, int? repPart) async {
+    if (chat.isLocalSms) throw StateError("SMS supports plain text.");
     return Message.fromMap((await http.sendTapback(chat.guid, selected.text ?? "", selected.guid!, reaction, partIndex: repPart)).data['data']);
   }
   
   @override
   Future<bool> markRead(Chat chat, bool notifyOthers) async {
+    if (chat.isLocalSms) return true;
     return (await http.markChatRead(chat.guid)).statusCode == 200;
   }
 
   @override
   Future<bool> markUnread(Chat chat) async {
+    if (chat.isLocalSms) return true;
     return (await http.markChatUnread(chat.guid)).statusCode == 200;
   }
 
@@ -205,6 +215,7 @@ class HttpBackend implements BackendService {
 
   @override
   Future<Message> sendAttachment(Chat c, Message m, bool isAudioMessage, Attachment attachment, {void Function(int p1, int p2)? onSendProgress, CancelToken? cancelToken}) async {
+    if (!c.isIMessage) throw StateError("SMS supports plain text.");
     var response = await http.sendAttachment(c.guid,
       attachment.guid!,
       attachment.getFile(),

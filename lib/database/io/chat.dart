@@ -720,7 +720,7 @@ class Chat {
   }
 
   void fixZenModeShared() async {
-    if (!ss.settings.enableShareZen.value) return;
+    if (isLocalSms || !ss.settings.enableShareZen.value) return;
     bool wantsZenMode = (shareZenMode ?? true) && participants.firstOrNull?.contact?.isShared == false;
     var config = wantsZenMode ? await getPersonalConfig() : null;
     if (config == zenModeIsShared) return;
@@ -794,11 +794,11 @@ class Chat {
   }
 
   static Future<Chat> findFromCloud(api.CloudChat c) async {
-    var chat = Chat.findByRustGuid(c.groupId);
-    if (chat != null) return chat;
+    final existingByGuid = Chat.findByRustGuid(c.groupId);
+    if (existingByGuid?.isIMessage == true) return existingByGuid!;
 
     final query2= Database.chats.query(Chat_.chatIdentifier.equals(c.chatIdentifier)).build();
-    final result2 = query2.findFirst();
+    final result2 = query2.find().firstWhereOrNull((candidate) => candidate.isIMessage && !candidate.isRoutingStub);
     query2.close();
     if (result2 != null) return result2;
 
@@ -814,6 +814,7 @@ class Chat {
     query.close();
 
     var result = results.firstWhereOrNull((element) {
+      if (!element.isIMessage) return false;
       var participantsCopy = c.participants.map((e) => e.uri).toList();
       for (var handle in element.handles) {
         var included = participantsCopy.contains(handle.address);
@@ -827,7 +828,12 @@ class Chat {
 
     if (result != null) return result;
 
-    chat = await backend.createChat(c.participants.map((p) => p.uri).toList(), null, c.serviceName, existingGuid: c.groupId);
+    final chat = await backend.createChat(
+      c.participants.map((p) => p.uri).toList(),
+      null,
+      c.serviceName,
+      existingGuid: existingByGuid == null && !c.groupId.startsWith(localSmsGuidPrefix) ? c.groupId : null,
+    );
     chat.senderIsKnown = true;
     chat.save(updateSenderIsKnown: true);
     return chat;
@@ -1225,7 +1231,7 @@ class Chat {
       chat.save(updateDateDeleted: true, updateHasUnreadMessage: true);
       chat.clearTranscript();
     });
-    if (markDeleted) {
+    if (markDeleted && !chat.isLocalSms) {
       await backend.moveToRecycleBin(chat, null);
     }
   }
@@ -1266,7 +1272,7 @@ class Chat {
           }
         );
       }
-      if (privateMark && changed) {
+      if (!isLocalSms && privateMark && changed) {
         if (!hasUnread) {
           backend.markRead(this, ss.settings.enablePrivateAPI.value && (autoSendReadReceipts ?? ss.settings.privateMarkChatAsRead.value));
         } else if (hasUnread) {
@@ -1491,7 +1497,9 @@ class Chat {
     if (id == null) return this;
     this.autoSendReadReceipts = autoSendReadReceipts;
     save(updateAutoSendReadReceipts: true);
-    backend.markRead(this, autoSendReadReceipts ?? ss.settings.privateMarkChatAsRead.value);
+    if (!isLocalSms) {
+      backend.markRead(this, autoSendReadReceipts ?? ss.settings.privateMarkChatAsRead.value);
+    }
     return this;
   }
 
@@ -1499,7 +1507,7 @@ class Chat {
     if (id == null) return this;
     this.autoSendTypingIndicators = autoSendTypingIndicators;
     save(updateAutoSendTypingIndicators: true);
-    if (!(autoSendTypingIndicators ?? ss.settings.privateSendTypingIndicators.value)) {
+    if (!isLocalSms && !(autoSendTypingIndicators ?? ss.settings.privateSendTypingIndicators.value)) {
       backend.stoppedTyping(this);
     }
     return this;
@@ -1517,22 +1525,21 @@ class Chat {
     final results = query.find();
     query.close();
 
-    return results.firstWhereOrNull((res) => res.handles.length == 1);
+    return results.firstWhereOrNull((res) => !res.isLocalSms && res.handles.length == 1);
   }
 
   static Chat? findByRustGuid(String guid) {
+    if (guid.startsWith(localSmsGuidPrefix)) return null;
+
     final direct = Chat.findOne(guid: guid);
     if (direct != null) return direct;
 
-    // prioritize finding by related GUID
     final query = Database.chats.query(Chat_.guidRefs.containsElement(guid)).build();
-    final results = query.find();
-    query.close();
-    if (results.isNotEmpty) {
-      // we found one!
-      return results[0];
+    try {
+      return query.find().firstWhereOrNull((candidate) => !candidate.isLocalSms);
+    } finally {
+      query.close();
     }
-    return null;
   }
 
   // if soft is false, return is never null
@@ -1542,19 +1549,13 @@ class Chat {
       throw Exception("empty participants!??");
     }
 
-    if (data.senderGuid != null) {
-      // first find by direct GUID
-      final direct = Chat.findOne(guid: data.senderGuid);
-      if (direct != null) return direct;
-
-      // prioritize finding by related GUID
-      final query = Database.chats.query(Chat_.guidRefs.containsElement(data.senderGuid!)).build();
-      final results = query.find();
-      query.close();
-      if (results.isNotEmpty) {
-        // we found one!
-        return results[0];
-      }
+    final senderGuid = data.senderGuid;
+    final appleGuid = senderGuid != null && !senderGuid.startsWith(localSmsGuidPrefix)
+        ? senderGuid
+        : null;
+    if (appleGuid != null) {
+      final existing = findByRustGuid(appleGuid);
+      if (existing != null) return existing;
     }
 
     var (mine, dartParticipants) = await RustPushBBUtils.rustParticipantsToBB(data.participants);
@@ -1574,6 +1575,7 @@ class Chat {
     Logger.warn("Found ${results.length} candidates");
 
     var result = results.firstWhereOrNull((element) {
+      if (element.isLocalSms) return false;
       var participantsCopy = [...dartParticipants];
       for (var handle in element.handles) {
         var included = participantsCopy.contains(handle);
@@ -1587,7 +1589,7 @@ class Chat {
       return participantsCopy.isEmpty;
     });
     if (result == null && !soft) {
-      result = await backend.createChat(dartParticipants.map((e) => e.address).toList(), null, service, existingGuid: data.senderGuid);
+      result = await backend.createChat(dartParticipants.map((e) => e.address).toList(), null, service, existingGuid: appleGuid);
       result.displayName = data.cvName;
       result.isRoutingStub = routingStub;
       result.apnTitle = data.cvName;
@@ -1669,7 +1671,11 @@ class Chat {
 
   bool get isTextForwarding => guid.startsWith("SMS") || isRpSms;
 
-  bool get isSMS => false;
+  static const localSmsGuidPrefix = 'local-sms:';
+
+  bool get isLocalSms => guid.startsWith(localSmsGuidPrefix);
+
+  bool get isSMS => isLocalSms;
 
   bool get isIMessage => !isTextForwarding && !isSMS;
 

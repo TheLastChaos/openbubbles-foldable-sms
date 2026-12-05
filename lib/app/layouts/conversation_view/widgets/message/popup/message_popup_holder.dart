@@ -110,6 +110,7 @@ class _MessagePopupHolderState extends OptimizedState<MessagePopupHolder> {
   }
 
   void sendTapback([String? type, String? emoji, int? part]) {
+    if (widget.cvController.chat.isLocalSms) return;
     HapticFeedback.lightImpact();
     final reaction = type ?? ss.settings.quickTapbackType.value;
     Logger.info("Sending reaction type: $reaction");

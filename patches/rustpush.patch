@@ -1,0 +1,190 @@
+diff --git a/src/activation.rs b/src/activation.rs
+index d9b2d36..fe97fe2 100644
+--- a/src/activation.rs
++++ b/src/activation.rs
+@@ -3,7 +3,6 @@ use openssl::{hash::MessageDigest, nid::Nid, pkey::{PKey, Params}, rsa::{Padding
+ use plist::{Data, Value};
+ use rand::{seq::SliceRandom, thread_rng};
+ use rasn::types::Oid;
+-use regex::Regex;
+ use reqwest::Version;
+ use serde::Serialize;
+ use x509_cert::{attr::AttributeTypeAndValue, der::{Decode, Encode, EncodePem, asn1::{BitString, Null, SetOfVec, Utf8StringRef}, pem::LineEnding}, name::{Name, RdnSequence, RelativeDistinguishedName}, request::{CertReq, CertReqInfo}, spki::{AlgorithmIdentifier, ObjectIdentifier, SubjectPublicKeyInfo}};
+@@ -41,6 +40,8 @@ macro_rules! include_cert {
+     };
+ }
+ 
++const LEGACY_FAIRPLAY_CERT: &[u8] = include_bytes!("../certs/legacy-fairplay/fairplay.crt");
++
+ const FAIRPLAY_KEYS: &[(&'static [u8], &'static [u8])] = &[
+     include_cert!("4056631661436364584235346952193"),
+     include_cert!("4056631661436364584235346952194"),
+@@ -106,7 +107,8 @@ pub async fn activate(os_config: &dyn OSConfig) -> Result<KeyPairNew<RsaKey>, Pu
+     let activation_bytes = plist_to_buf(&activation)?;
+ 
+     let (fair_play_cert_chain, fair_play_signature) = fairplay_sign(&activation_bytes)?;
+-    
++    let uses_legacy_ci_certificate = fair_play_cert_chain == LEGACY_FAIRPLAY_CERT;
++
+     let request = ActivationRequest {
+         activation_info_complete: true,
+         activation_info_xml: activation_bytes.into(),
+@@ -120,23 +122,46 @@ pub async fn activate(os_config: &dyn OSConfig) -> Result<KeyPairNew<RsaKey>, Pu
+         activation_info: String,
+     }
+ 
+-    let request = REQWEST
++    let response = REQWEST
+         .post(format!("https://albert.apple.com/deviceservices/deviceActivation?device={}", os_config.get_activation_device()))
+         .header("User-Agent", os_config.get_normal_ua("ApplePushService/4.0"))
+         .form(&FormBody { activation_info: plist_to_string(&request)? })
+         .send().await?
+-        .text().await?;
+-
+-    let protocol = Regex::new(r"<Protocol>(.*)</Protocol>").unwrap();
+-    let captures = protocol.captures(&request).ok_or(PushError::AlbertCertParseError)?;
+-    
+-    let parsed: Value = plist::from_bytes(captures[1].as_bytes())?;
++        .error_for_status()?
++        .bytes().await?;
++
++    let cert = parse_activation_certificate(&response).map_err(|error| {
++        if uses_legacy_ci_certificate {
++            PushError::AlbertLegacyActivationError(Box::new(error))
++        } else {
++            error
++        }
++    })?;
+ 
+-    let certificate = get_nested_value(&parsed, &["device-activation", "activation-record", "DeviceCertificate"]).and_then(|v| v.as_data()).ok_or(PushError::AlbertCertParseError)?;
++    Ok(KeyPairNew { cert, private: key })
++}
+ 
+-    Ok(KeyPairNew {
+-        cert: X509::from_pem(certificate)?.to_der()?,
+-        private: key
+-    })
++fn parse_activation_certificate(response: &[u8]) -> Result<Vec<u8>, PushError> {
++    // Albert can return a plist directly or wrap it in a Protocol element.
++    let body = match std::str::from_utf8(response).ok().and_then(|text| text.split_once("<Protocol>")) {
++        Some((_, protocol)) => protocol
++            .split_once("</Protocol>")
++            .ok_or(PushError::AlbertCertParseError("contains an incomplete Protocol element"))?
++            .0
++            .trim()
++            .as_bytes(),
++        None => response,
++    };
++    let parsed: Value = plist::from_bytes(body)
++        .map_err(|_| PushError::AlbertCertParseError("does not contain a valid activation plist"))?;
++    let record = get_nested_value(&parsed, &["device-activation", "activation-record"])
++        .or_else(|| get_nested_value(&parsed, &["iphone-activation", "activation-record"]))
++        .or_else(|| get_nested_value(&parsed, &["ActivationRecord"]))
++        .ok_or(PushError::AlbertCertParseError("does not contain an activation record"))?;
++    let certificate = get_nested_value(record, &["DeviceCertificate"])
++        .and_then(Value::as_data)
++        .ok_or(PushError::AlbertCertParseError("does not contain a device certificate"))?;
++
++    Ok(X509::from_pem(certificate)?.to_der()?)
+ }
+ 
+diff --git a/src/aps.rs b/src/aps.rs
+index 1ac0478..b2c9474 100644
+--- a/src/aps.rs
++++ b/src/aps.rs
+@@ -1196,7 +1196,9 @@ impl APSConnectionResource {
+                 match ack_receiver.recv().await {
+                     Ok(APSMessage::Notification { id, topic: _, token: _, payload: _, channel: _ }) => {
+                         let Some(upgrade) = ack_ref.upgrade() else { break };
+-                        let _ = upgrade.send(APSMessage::Ack { token: Some(upgrade.get_token().await), for_id: id, status: 0 }).await;
++                        if let Ok(token) = upgrade.try_get_token().await {
++                            let _ = upgrade.send(APSMessage::Ack { token: Some(token), for_id: id, status: 0 }).await;
++                        }
+                     }
+                     Err(RecvError::Closed) => break,
+                     _ => continue,
+@@ -1257,7 +1259,11 @@ impl APSConnectionResource {
+     }
+ 
+     pub async fn get_token(&self) -> [u8; 32] {
+-        self.state.read().await.token.expect("Token not found; re-enter device details if persistent")
++        self.try_get_token().await.expect("Token not found; re-enter device details if persistent")
++    }
++
++    pub async fn try_get_token(&self) -> Result<[u8; 32], PushError> {
++        self.state.read().await.token.ok_or(PushError::MissingAPSToken)
+     }
+ 
+     pub async fn request_topics(&self, topics: &[&str]) -> APSInterestToken {
+@@ -1273,7 +1279,8 @@ impl APSConnectionResource {
+ 
+         if state.keypair.is_none() {
+             info!("Activating");
+-            state.keypair = Some(activate(self.os_config.as_ref()).await?);
++            state.keypair = Some(activate(self.os_config.as_ref()).await
++                .map_err(|error| PushError::APSActivationError(Box::new(error)))?);
+         }
+         let pair = state.keypair.as_ref().unwrap();
+ 
+@@ -1305,6 +1312,9 @@ impl APSConnectionResource {
+         if let Some(token) = token {
+             state.token = Some(token);
+         }
++        if state.token.is_none() {
++            return Err(PushError::MissingAPSToken);
++        }
+ 
+         drop(state);
+         info!("Sending");
+@@ -1321,7 +1331,7 @@ impl APSConnectionResource {
+         self.send(APSMessage::Notification {
+             id: my_id,
+             topic: sha1(topic.as_bytes()),
+-            token: Some(self.get_token().await),
++            token: Some(self.try_get_token().await?),
+             payload: plist::to_value(&data)?,
+             channel: None,
+         }).await?;
+@@ -1434,7 +1444,7 @@ impl APSConnectionResource {
+         };
+ 
+         let receiver = self.subscribe().await;
+-        let token = self.get_token().await;
++        let token = self.try_get_token().await?;
+         let my_index = self.sub_counter.fetch_add(1, Ordering::Relaxed);
+         self.send(APSMessage::SubscribeToChannels {
+             token,
+@@ -1457,7 +1467,7 @@ impl APSConnectionResource {
+     async fn filter(&self, enabled: &[String], ignored: &[String], opportunistic: &[String], paused: &[String]) -> Result<(), PushError> {
+         debug!("Filtering to {enabled:?} {ignored:?} {opportunistic:?} {paused:?}");
+         self.send(APSMessage::Filter {
+-            token: Some(self.get_token().await),
++            token: Some(self.try_get_token().await?),
+             enabled: enabled.iter().map(|i| sha1(i.as_bytes())).collect(),
+             ignored: ignored.iter().map(|i| sha1(i.as_bytes())).collect(),
+             opportunistic: opportunistic.iter().map(|i| sha1(i.as_bytes())).collect(),
+diff --git a/src/error.rs b/src/error.rs
+index 9e40615..0591493 100644
+--- a/src/error.rs
++++ b/src/error.rs
+@@ -39,12 +39,18 @@ pub enum PushError {
+     NoValidTargets,
+     #[error("Aps connection failed. You need to re-setup your device. Go to Settings -> Change Apple Hardware. For self-hosted users, have your hardware code ready. ({0})")]
+     APSConnectError(u8),
++    #[error("Apple Push Service did not return a device token")]
++    MissingAPSToken,
++    #[error("Apple device activation failed: {0}")]
++    APSActivationError(#[source] Box<PushError>),
+     #[error("TLS error {0}")]
+     TLSError(#[from] rustls::Error),
+     #[error("Response error {0}")]
+     StatusError(reqwest::StatusCode /* code */),
+-    #[error("Failed to parse Albert Cert")]
+-    AlbertCertParseError,
++    #[error("Apple activation response {0}")]
++    AlbertCertParseError(&'static str),
++    #[error("{0}. This build uses the legacy FairPlay activation inputs supplied for CI")]
++    AlbertLegacyActivationError(#[source] Box<PushError>),
+     #[cfg(feature = "macos-validation-data")]
+     #[error("Absinthe error {0}")]
+     AbsintheError(#[from] AbsintheError),

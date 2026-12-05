@@ -2,7 +2,7 @@
 
 use std::{borrow::{Borrow, BorrowMut}, collections::HashSet, fs::{self, File}, future::Future, io::{Cursor, Read, Write}, ops::Deref, panic, str::FromStr, sync::{Arc, OnceLock, Weak}, time::Duration, u64};
 pub use std::time::SystemTime;
-use anyhow::anyhow;
+use anyhow::{anyhow, Context};
 use flutter_rust_bridge::{DartFnFuture, IntoDart, JoinHandle, frb};
 #[cfg(not(target_os = "android"))]
 use keystore::software::{SoftwareEncryptor, SoftwareKeystore};
@@ -2254,7 +2254,19 @@ pub fn get_available_user(path: String) -> Option<String> {
     plist::from_file::<_, GSAConfig>(&conf_dir.join("gsa.plist")).ok().map(|i| i.username)
 }
 
+async fn wait_for_setup_push_token(conn: &APSConnection) -> anyhow::Result<[u8; 32]> {
+    let token = tokio::time::timeout(Duration::from_secs(20), async {
+        if let Ok(token) = conn.try_get_token().await {
+            return Ok(token);
+        }
+        conn.ensure_ready().await?;
+        conn.try_get_token().await
+    }).await.context("Timed out waiting for an Apple Push Service token")?;
+    token.context("Apple Push Service setup failed")
+}
+
 pub async fn try_auth(path: String, conf: &JoinedOSConfig, conn: &APSConnection, anisette: &ArcAnisetteClient<DefaultAnisetteProvider>, creds: Option<(String, String)>) -> anyhow::Result<(Arc<Mutex<AppleAccount<DefaultAnisetteProvider>>>, LoginState)> {
+    wait_for_setup_push_token(conn).await?;
     let conf_dir = PathBuf::from_str(&path).unwrap();
     info!("Here");
     let mut apple_account =
@@ -2297,7 +2309,7 @@ pub async fn try_icloud_login(path: String, conf: &JoinedOSConfig, account: &Arc
 
 pub async fn auth_phone(conn: &APSConnection, config: &JoinedOSConfig, number: String, sig: Vec<u8>) -> anyhow::Result<IDSUser> {
     let identity = authenticate_phone(&number, AuthPhone {
-        push_token: conn.get_token().await.to_vec().into(),
+        push_token: wait_for_setup_push_token(conn).await?.to_vec().into(),
         sigs: vec![sig.into()]
     }, &*config.config()).await?;
 
@@ -2312,7 +2324,8 @@ pub async fn send_2fa_to_devices(state: &Arc<Mutex<AppleAccount<DefaultAnisetteP
 
     drop(account);
 
-    let client_session = CircleClientSession::new(dsid, state.clone(), conn.get_token().await).await?;
+    let token = wait_for_setup_push_token(conn).await?;
+    let client_session = CircleClientSession::new(dsid, state.clone(), token).await?;
     let sid = client_session.session_id.clone();
 
     Ok((client_session, LoginState::Needs2FAVerification, sid))

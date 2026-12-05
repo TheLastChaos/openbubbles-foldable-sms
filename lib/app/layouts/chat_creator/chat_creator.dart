@@ -13,6 +13,7 @@ import 'package:bluebubbles/app/wrappers/stateful_boilerplate.dart';
 import 'package:bluebubbles/database/database.dart';
 import 'package:bluebubbles/database/models.dart';
 import 'package:bluebubbles/services/services.dart';
+import 'package:bluebubbles/services/local_sms_service.dart';
 import 'package:bluebubbles/utils/logger/logger.dart';
 import 'package:bluebubbles/utils/string_utils.dart';
 import 'package:bluebubbles/services/network/backend_service.dart';
@@ -69,6 +70,16 @@ class ChatCreatorState extends OptimizedState<ChatCreator> {
   final Rxn<ConversationViewController> fakeController = Rxn(null);
   bool iMessage = true;
   bool sms = false;
+  bool _preferSms = false;
+  bool _sendingSms = false;
+  bool _openingComposer = false;
+  int _recipientLookups = 0;
+
+  bool _matchesTransport(Chat chat) => iMessage
+      ? chat.isIMessage
+      : localSms.available
+          ? chat.isLocalSms
+          : !chat.isIMessage;
   String? oldText;
   ConversationViewController? oldController;
   Timer? _debounce;
@@ -121,7 +132,7 @@ class ChatCreatorState extends OptimizedState<ChatCreator> {
           Logger.debug("contacts  $_contacts");
           final ids = _contacts.map((e) => e.id);
           final _chats = existingChats.where((e) =>
-              ((iMessage && e.isIMessage) || (sms && !e.isIMessage)) &&
+              _matchesTransport(e) &&
               ((e.title?.toLowerCase().contains(query) ?? false) ||
                   e.participants.firstWhereOrNull((e) =>
                           ids.contains(e.contact?.id) ||
@@ -155,63 +166,87 @@ class ChatCreatorState extends OptimizedState<ChatCreator> {
       }
       if (chats.loadedAllChats.isCompleted) {
         existingChats = chats.chats;
-        filteredChats = List<Chat>.from(existingChats.where((e) => e.isIMessage));
+        filteredChats = List<Chat>.from(existingChats.where(_matchesTransport));
       } else {
         chats.loadedAllChats.future.then((_) {
           existingChats = chats.chats;
           setState(() {
-            filteredChats = List<Chat>.from(existingChats.where((e) => e.isIMessage));
+            filteredChats = List<Chat>.from(existingChats.where(_matchesTransport));
           });
         });
       }
       setState(() {});
-      if (widget.initialSelected.isNotEmpty) {
-        findExistingChat();
-      }
     });
 
-    if (widget.initialSelected.isNotEmpty) messageNode.requestFocus();
+    if (widget.initialSelected.isNotEmpty) {
+      messageNode.requestFocus();
+      WidgetsBinding.instance.addPostFrameCallback((_) async {
+        if (!mounted) return;
+        for (final contact in selectedContacts.toList()) {
+          await _resolveRecipient(contact);
+          if (!mounted) return;
+        }
+        await findExistingChat();
+      });
+    }
   }
 
   Future<void> addSelected(SelectedContact c) async {
+    if (!mounted) return;
+    if (selectedContacts.any((contact) => contact.address == c.address)) return;
     selectedContacts.add(c);
-    try {
-      c.iMessage.value = await backend.handleiMessageState(c.address);
-      if (!c.iMessage.value! && !ss.settings.nonIMessageWarning.value) {
-        await showDialog(
-          context: Get.context!,
-          barrierDismissible: false,
-          builder: (BuildContext context) {
-            return AlertDialog(
-              title: Text(
-                "This recipient is GREEN because they do not have iMessage or you are being rate-limited.",
-                style: context.theme.textTheme.titleLarge,
-              ),
-              content: Text(
-                "${ss.settings.smsForwardingTargets.isEmpty ? 'You can start a text here, and sending it will open your default messaging app. ' : ''}Rate limits can start at 0 users for brand new accounts. The only way to resolve a rate limit is patience, trying to reconfigure or re-install to 'fix' the rate limit will result in being temporarily blocked from iMessage.",
-                style: context.theme.textTheme.bodyLarge,
-              ),
-              backgroundColor: context.theme.colorScheme.properSurface,
-              actions: <Widget>[
-                TextButton(
-                  child: Text(
-                    "Ok",
-                    style: context.theme.textTheme.bodyLarge!.copyWith(color: context.theme.colorScheme.primary),
-                  ),
-                  onPressed: () async {
-                    Navigator.of(context).pop();
-                    ss.settings.nonIMessageWarning.value = true;
-                    await ss.settings.saveOne('nonIMessageWarning');
-                  },
+    await _resolveRecipient(c);
+    if (!mounted || !selectedContacts.contains(c)) return;
+    addressController.clear();
+    await findExistingChat();
+  }
+
+  Future<void> _resolveRecipient(SelectedContact c) async {
+    if (!selectedContacts.contains(c) || c.iMessage.value != null) return;
+    if (localSms.available && _preferSms) {
+      c.iMessage.value = false;
+    } else {
+      setState(() => _recipientLookups++);
+      try {
+        c.iMessage.value = await backend.handleiMessageState(c.address);
+        if (mounted && selectedContacts.contains(c) && !c.iMessage.value! && !ss.settings.nonIMessageWarning.value) {
+          await showDialog(
+            context: Get.context!,
+            barrierDismissible: false,
+            builder: (BuildContext context) {
+              return AlertDialog(
+                title: Text(
+                  "iMessage availability could not be confirmed",
+                  style: context.theme.textTheme.titleLarge,
                 ),
-              ],
-            );
-          },
-        );
+                content: Text(
+                  "iMessage lookup can fail if Apple limits requests or the number is unregistered. If you expect iMessage, try again with the full international number.",
+                  style: context.theme.textTheme.bodyLarge,
+                ),
+                backgroundColor: context.theme.colorScheme.properSurface,
+                actions: <Widget>[
+                  TextButton(
+                    child: Text(
+                      "Ok",
+                      style: context.theme.textTheme.bodyLarge!.copyWith(color: context.theme.colorScheme.primary),
+                    ),
+                    onPressed: () async {
+                      Navigator.of(context).pop();
+                      ss.settings.nonIMessageWarning.value = true;
+                      await ss.settings.saveOne('nonIMessageWarning');
+                    },
+                  ),
+                ],
+              );
+            },
+          );
+        }
+      } catch (_) {
+        // Preserve the iMessage option if the lookup is temporarily unavailable.
+      } finally {
+        if (mounted) setState(() => _recipientLookups--);
       }
-    } catch (_) {}
-    addressController.text = "";
-    findExistingChat();
+    }
   }
 
   void addSelectedList(Iterable<SelectedContact> c) {
@@ -295,19 +330,19 @@ class ChatCreatorState extends OptimizedState<ChatCreator> {
       fakeController.value = null;
       return null;
     }
-    if (selectedContacts.any((element) => element.iMessage.value == false)) {
+    if ((localSms.available && _preferSms) || selectedContacts.any((element) => element.iMessage.value == false)) {
       setState(() {
         iMessage = false;
         textController.supportsFormatting = false;
         sms = true;
-        filteredChats = List<Chat>.from(existingChats.where((e) => !e.isIMessage));
+        filteredChats = List<Chat>.from(existingChats.where(_matchesTransport));
       });
     } else {
       setState(() {
         iMessage = true;
         textController.supportsFormatting = true;
         sms = false;
-        filteredChats = List<Chat>.from(existingChats.where((e) => e.isIMessage));
+        filteredChats = List<Chat>.from(existingChats.where(_matchesTransport));
       });
     }
     Chat? existingChat;
@@ -319,9 +354,11 @@ class ChatCreatorState extends OptimizedState<ChatCreator> {
           existingChat = await Chat.findOneWeb(chatIdentifier: slugify(address, delimiter: ''));
         } else {
           final query = Database.chats.query(Chat_.chatIdentifier.equals(slugify(address, delimiter: '')).and(Chat_.isRoutingStub.equals(false).or(Chat_.isRoutingStub.isNull()))).build();
-          final result = query.find();
-          existingChat = result.firstWhere((element) => element.isIMessage == iMessage);
-          query.close();
+          try {
+            existingChat = query.find().firstWhereOrNull(_matchesTransport);
+          } finally {
+            query.close();
+          }
         }
       } catch (_) {}
     }
@@ -329,7 +366,7 @@ class ChatCreatorState extends OptimizedState<ChatCreator> {
     if (existingChat == null) {
       for (Chat c in (checkDeleted ? Database.chats.getAll() : filteredChats)) {
         if (c.participants.length != selectedContacts.length) continue;
-        if (c.isIMessage != iMessage) continue; // mke sure imessage status is the same
+        if (!_matchesTransport(c)) continue;
         if (c.isRoutingStub) continue;
         int matches = 0;
         for (SelectedContact contact in selectedContacts) {
@@ -387,6 +424,95 @@ class ChatCreatorState extends OptimizedState<ChatCreator> {
       await chats.addChat(existingChat);
     }
     return existingChat;
+  }
+
+  Future<void> _openIMessageComposer() async {
+    if (_openingComposer || !iMessage || selectedContacts.isEmpty || _recipientLookups > 0) return;
+    final current = fakeController.value;
+    final draft = current?.textController ?? textController;
+    final text = draft.text;
+    final annotations = draft.saveAnnotations();
+    final attachments = List<PlatformFile>.of(current?.pickedAttachments ?? widget.initialAttachments);
+    final recipients = selectedContacts.map((contact) => contact.address).toList();
+    setState(() => _openingComposer = true);
+    try {
+      final existing = current?.chat ?? await findExistingChat(checkDeleted: true, update: false);
+      final chat = existing ?? await backend.createChat(
+        await Future.wait(recipients.map(RustPushBBUtils.formatAddress)),
+        null,
+        "iMessage",
+      );
+      if (!mounted) return;
+      if (text.isNotEmpty) {
+        chat.textFieldText = text;
+        chat.textFieldAnnotations = annotations;
+        chat.save(updateTextFieldText: true, updateTextFieldAnnotations: true);
+      }
+      final conversation = ConversationView(
+        chat: chat,
+        fromChatCreator: true,
+        openAttachmentPicker: attachments.isEmpty,
+        onInit: attachments.isEmpty ? null : () => cvc(chat).pickedAttachments.assignAll(attachments),
+      );
+      await ns.pushAndRemoveUntil(
+        context,
+        conversation,
+        (route) => route.isFirst,
+        closeActiveChat: false,
+        customRoute: PageRouteBuilder(
+          pageBuilder: (_, __, ___) => TitleBarWrapper(child: conversation),
+          transitionDuration: Duration.zero,
+        ),
+      );
+    } catch (error) {
+      if (mounted) showSnackbar("Could not open iMessage", error.toString());
+    } finally {
+      if (mounted) setState(() => _openingComposer = false);
+    }
+  }
+
+  Future<void> _sendLocalSms() async {
+    if (_sendingSms) return;
+    final composer = fakeController.value;
+    final draft = composer?.textController ?? textController;
+    if (selectedContacts.length != 1 || !selectedContacts.single.address.isPhoneNumber) {
+      showSnackbar("SMS", "Choose one phone number to send an SMS.");
+      return;
+    }
+    if (widget.initialAttachments.isNotEmpty || (composer?.pickedAttachments.isNotEmpty ?? false)) {
+      showSnackbar("SMS", "Remove attachments before sending an SMS.");
+      return;
+    }
+    final body = draft.text;
+    if (body.trim().isEmpty) return;
+    final address = selectedContacts.single.address;
+    _sendingSms = true;
+    try {
+      final chat = await localSms.startConversation(address);
+      await localSms.send(chat, body);
+      if (!mounted) return;
+      if (draft.text == body) draft.clear();
+      if ((chat.textFieldText ?? "").isNotEmpty && draft.text.isEmpty) {
+        chat.textFieldText = "";
+        chat.textFieldAnnotations = null;
+        chat.save(updateTextFieldText: true, updateTextFieldAnnotations: true);
+      }
+      final conversation = ConversationView(chat: Chat.findOne(guid: chat.guid) ?? chat, fromChatCreator: true);
+      ns.pushAndRemoveUntil(
+        context,
+        conversation,
+        (route) => route.isFirst,
+        closeActiveChat: false,
+        customRoute: PageRouteBuilder(
+          pageBuilder: (_, __, ___) => TitleBarWrapper(child: conversation),
+          transitionDuration: Duration.zero,
+        ),
+      );
+    } catch (error) {
+      if (mounted) showSnackbar("SMS could not be sent", error.toString());
+    } finally {
+      _sendingSms = false;
+    }
   }
 
   Future<void> addressOnSubmitted() async {
@@ -639,7 +765,7 @@ class ChatCreatorState extends OptimizedState<ChatCreator> {
                   ],
                 ),
               ),
-              if (backend.supportsSmsForwarding())
+              if (localSms.available || backend.supportsSmsForwarding())
                 Padding(
                   padding: const EdgeInsets.symmetric(horizontal: 15.0).add(const EdgeInsets.only(bottom: 5.0)),
                   child: ToggleButtons(
@@ -660,7 +786,7 @@ class ChatCreatorState extends OptimizedState<ChatCreator> {
                         children: [
                           Padding(
                             padding: EdgeInsets.all(8.0),
-                            child: Text("Text Message"),
+                            child: Text("SMS"),
                           ),
                           Icon(Icons.messenger_outline, size: 16),
                         ],
@@ -671,6 +797,7 @@ class ChatCreatorState extends OptimizedState<ChatCreator> {
                     selectedColor: context.theme.colorScheme.bubble(context, iMessage),
                     isSelected: [iMessage, sms],
                     onPressed: (index) async {
+                      _preferSms = index == 1;
                       selectedContacts.clear();
                       addressController.text = "";
                       if (index == 0) {
@@ -678,7 +805,7 @@ class ChatCreatorState extends OptimizedState<ChatCreator> {
                           iMessage = true;
                           textController.supportsFormatting = true;
                           sms = false;
-                          filteredChats = List<Chat>.from(existingChats.where((e) => e.isIMessage));
+                          filteredChats = List<Chat>.from(existingChats.where(_matchesTransport));
                         });
                         await cm.setAllInactive();
                         fakeController.value = null;
@@ -687,10 +814,13 @@ class ChatCreatorState extends OptimizedState<ChatCreator> {
                           iMessage = false;
                           textController.supportsFormatting = false;
                           sms = true;
-                          filteredChats = List<Chat>.from(existingChats.where((e) => !e.isIMessage));
+                          filteredChats = List<Chat>.from(existingChats.where(_matchesTransport));
                         });
                         await cm.setAllInactive();
                         fakeController.value = null;
+                        if (localSms.available && !await localSms.ensureAccess() && mounted) {
+                          showSnackbar("SMS permission", "Allow SMS access to read history and send messages.");
+                        }
                       }
                     },
                   ),
@@ -853,6 +983,15 @@ class ChatCreatorState extends OptimizedState<ChatCreator> {
                   }),
                 ),
               ),
+              if (localSms.available && iMessage && selectedContacts.isNotEmpty && _recipientLookups == 0)
+                Align(
+                  alignment: AlignmentDirectional.centerStart,
+                  child: TextButton.icon(
+                    onPressed: _openingComposer ? null : _openIMessageComposer,
+                    icon: const Icon(Icons.add_circle_outline),
+                    label: const Text("iMessage attachments"),
+                  ),
+                ),
               Padding(
                 padding: const EdgeInsets.only(left: 5.0, top: 10.0, bottom: 5.0),
                 child: Theme(
@@ -886,11 +1025,13 @@ class ChatCreatorState extends OptimizedState<ChatCreator> {
                         controller: fakeController.value,
                         recorderController: null,
                         initialAttachments: widget.initialAttachments,
+                        transportLabel: localSms.available
+                            ? _recipientLookups > 0
+                                ? "Checking recipient…"
+                                : iMessage ? "iMessage" : "SMS"
+                            : null,
                         sendMessage: ({String? effect}) async {
-                          if (selectedContacts.isEmpty) {
-                            showSnackbar("Error!", "Choose a contact before sending this message!");
-                            return;
-                          }
+                          if (_sendingSms || _openingComposer) return;
                           if (addressController.text.trim() != "") {
                             showDialog(
                                 context: context,
@@ -915,6 +1056,24 @@ class ChatCreatorState extends OptimizedState<ChatCreator> {
                                 });
                             await addressOnSubmitted();
                             Get.back(closeOverlays: true);
+                            if (localSms.available) return;
+                          }
+                          if (!mounted) return;
+                          if (selectedContacts.isEmpty) {
+                            showSnackbar("Error!", "Choose a contact before sending this message!");
+                            return;
+                          }
+                          if (_recipientLookups > 0) {
+                            showSnackbar("Checking recipient", "Wait for the transport to be confirmed before sending.");
+                            return;
+                          }
+                          if (!iMessage && localSms.available) {
+                            await _sendLocalSms();
+                            return;
+                          }
+                          if (iMessage && localSms.available && widget.initialAttachments.isNotEmpty && fakeController.value == null) {
+                            await _openIMessageComposer();
+                            return;
                           }
                           final chat = fakeController.value?.chat ?? await findExistingChat(checkDeleted: true, update: false);
                           bool existsOnServer = true; // if there is no remote, we exist on the "server"
@@ -927,90 +1086,32 @@ class ChatCreatorState extends OptimizedState<ChatCreator> {
                             }
                           }
                           if (!iMessage && ss.settings.smsForwardingTargets.keys.isEmpty) {
-                            // we have no one to sms forward to, open the default messaging app
-                            if (kIsDesktop) {
-                              showSnackbar("Someone's not on iMessage!", "Enable SMS forwarding on another device!");
-                              return;
-                            }
-
-                            if (!ss.settings.warnedTextChats.value) {
-                              await showDialog(
-                                context: Get.context!,
-                                barrierDismissible: false,
-                                builder: (BuildContext context) {
-                                  return AlertDialog(
-                                    title: Text(
-                                      "Text chats open in Messages",
-                                      style: context.theme.textTheme.titleLarge,
-                                    ),
-                                    content: Text(
-                                      "You will be sent to your default messaging app if iMessage isn't supported by all participants.",
-                                      style: context.theme.textTheme.bodyLarge
-                                    ),
-                                    backgroundColor: context.theme.colorScheme.properSurface,
-                                    actions: <Widget>[
-                                      TextButton(
-                                        child: Text("Ok",
-                                            style: context.theme.textTheme.bodyLarge!
-                                                .copyWith(color: context.theme.colorScheme.primary)),
-                                        onPressed: () async {
-                                          Navigator.of(context).pop();
-                                          ss.settings.warnedTextChats.value = true;
-                                          ss.saveSettings();
-                                        },
-                                      ),
-                                    ],
-                                  );
-                                });
-                            }
-                            
-                            final participants = selectedContacts
-                                .map((e) => e.address.isEmail ? e.address : cleansePhoneNumber(e.address))
-                                .toList();
-                            mcs.invokeMethod("open-sms-app", {
-                              "targets": participants.join(";"),
-                              "body": textController.text
-                            });
-                            Navigator.of(context).pop();
+                            showSnackbar("SMS unavailable", "Enable SMS forwarding on another device.");
                             return;
                           }
                           if (chat != null && existsOnServer) {
-                            sendInitialMessage() async {
-                              try {
-                                if (fakeController.value == null) {
-                                  await cm.setActiveChat(chat, clearNotifications: false);
-                                  cm.activeChat!.controller = cvc(chat);
-                                  cm.activeChat!.controller!.pickedAttachments.value = [];
-                                  fakeController.value = cm.activeChat!.controller;
-                                } else {
-                                  fakeController.value!.textController.text = textController.text;
-                                  fakeController.value!.pickedAttachments.value = widget.initialAttachments;
-                                }
-                              } catch (e, stack) {
-                                Logger.error("Fix your code zach!", error: e, trace: stack);
-                              }
+                            final preview = fakeController.value;
+                            final body = (preview?.textController ?? textController).getFinalAnnotations();
+                            final attachments = List<PlatformFile>.of(preview?.pickedAttachments ?? widget.initialAttachments);
+                            final reply = preview?.replyToMessage;
 
-                              await fakeController.value!.send(
-                                widget.initialAttachments,
-                                fakeController.value!.textController.getFinalAnnotations(),
+                            Future<void> sendInitialMessage() async {
+                              final composer = cvc(chat);
+                              await composer.send(
+                                attachments,
+                                body,
                                 "",
-                                fakeController.value!.replyToMessage?.item1.threadOriginatorGuid ??
-                                    fakeController.value!.replyToMessage?.item1.guid,
-                                fakeController.value!.replyToMessage?.item2,
+                                reply?.item1.threadOriginatorGuid ?? reply?.item1.guid,
+                                reply?.item2,
                                 effect,
                                 null,
                                 false,
                                 null,
                               );
-                              
-                              try {
-                                fakeController.value!.replyToMessage = null;
-                                fakeController.value!.pickedAttachments.clear();
-                                fakeController.value!.textController.clear();
-                                fakeController.value!.subjectTextController.clear();
-                              } catch (e, stack) {
-                                Logger.error("Fix your code zach!", error: e, trace: stack);
-                              }
+                              composer.replyToMessage = null;
+                              composer.pickedAttachments.clear();
+                              composer.textController.clear();
+                              composer.subjectTextController.clear();
                             }
 
                             if (backend is RustPushBackend && widget.initialAttachments.isEmpty && widget.initialText == "") {
@@ -1068,7 +1169,9 @@ class ChatCreatorState extends OptimizedState<ChatCreator> {
                                     ),
                                   );
                                 });
-                            backend.createChat(participants.map((i) => RustPushBBUtils.formatAddress(i)).toList(), textController.getFinalAnnotations(), method).then((newChat) async {
+                            Future.wait(participants.map(RustPushBBUtils.formatAddress))
+                                .then((addresses) => backend.createChat(addresses, textController.getFinalAnnotations(), method))
+                                .then((newChat) async {
                               newChat.senderIsKnown = true;
                               // Load the chat data and save it to the DB
                               newChat = newChat.save(updateSenderIsKnown: true);

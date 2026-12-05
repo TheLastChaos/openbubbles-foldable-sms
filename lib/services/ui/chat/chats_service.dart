@@ -25,6 +25,8 @@ class ChatsService extends GetxService {
   static const batchSize = 15;
   int currentCount = 0;
   late final StreamSubscription countSub;
+  Future<void>? _loadInProgress;
+  Timer? _membershipUpdate;
 
   final RxBool hasChats = false.obs;
   Completer<void> loadedAllChats = Completer();
@@ -39,26 +41,13 @@ class ChatsService extends GetxService {
   void onInit() {
     super.onInit();
     if (!kIsWeb) {
-      // watch for new chats
-      (() async {
-        final countQuery = (Database.chats.query(Chat_.dateDeleted.isNull().and(Chat_.telephonyId.isNull()).and(Chat_.isRoutingStub.equals(false).or(Chat_.isRoutingStub.isNull())))..order(Chat_.id, flags: Order.descending))
-            .watch(triggerImmediately: true);
-        countSub = countQuery.listen((event) async {
-          if (!ss.settings.finishedSetup.value) return;
-          final newCount = event.count();
-          if (newCount > currentCount && currentCount != 0) {
-            final chat = event.findFirst()!;
-            if (chat.latestMessage.dateCreated!.millisecondsSinceEpoch == 0) {
-              // wait for the chat.addMessage to go through
-              await Future.delayed(const Duration(milliseconds: 500));
-              // refresh the latest message
-              chat.dbLatestMessage;
-            }
-            await addChat(chat);
-          }
-          currentCount = newCount;
+      countSub = _visibleChatsQuery().watch().listen((query) {
+        if (!ss.settings.finishedSetup.value || !loadedAllChats.isCompleted) return;
+        _membershipUpdate?.cancel();
+        _membershipUpdate = Timer(const Duration(milliseconds: 150), () {
+          _reconcileMembership(query.findIds());
         });
-      })();
+      });
     } else {
       countSub = WebListeners.newChat.listen((chat) async {
         if (!ss.settings.finishedSetup.value) return;
@@ -91,31 +80,54 @@ class ChatsService extends GetxService {
     Logger.info("response $suggestedHandles");
   }
 
-  Future<void> init({bool force = false}) async {
-    if (!force && !ss.settings.finishedSetup.value) return;
+  Future<void> init({bool force = false}) {
+    if (!force && !ss.settings.finishedSetup.value) return Future.value();
+    return _loadInProgress ??= _loadChats().whenComplete(() {
+      _loadInProgress = null;
+    });
+  }
+
+  Future<void> _loadChats() async {
     Logger.info("Fetching chats... ${StackTrace.current}", tag: "ChatBloc");
-    currentCount = Chat.count() ?? (await backend.getRemoteService()?.chatCount().catchError((err) {
-      Logger.info("Error when fetching chat count!", tag: "ChatBloc");
-      return Response(requestOptions: RequestOptions(path: ''));
-    }))?.data['data']['total'] ?? 0;
-    loadedAllChats = Completer();
-    if (currentCount != 0) {
-      hasChats.value = true;
+    _membershipUpdate?.cancel();
+    if (loadedAllChats.isCompleted) loadedAllChats = Completer();
+
+    List<int>? ids;
+    if (kIsWeb) {
+      currentCount = (await backend.getRemoteService()?.chatCount().catchError((err) {
+        Logger.info("Error when fetching chat count!", tag: "ChatBloc");
+        return Response(requestOptions: RequestOptions(path: ''));
+      }))?.data['data']['total'] ?? 0;
     } else {
+      final query = (_visibleChatsQuery()
+            ..order(Chat_.isPinned, flags: Order.descending)
+            ..order(Chat_.dbOnlyLatestMessageDate, flags: Order.descending))
+          .build();
+      try {
+        ids = query.findIds();
+      } finally {
+        query.close();
+      }
+      currentCount = ids.length;
+    }
+    hasChats.value = currentCount != 0;
+    if (currentCount == 0) {
       loadedChatBatch.value = true;
+      loadedAllChats.complete();
+      if (!kIsWeb) _reconcileNativeChats();
       loadChatSuggestions();
       return;
     }
 
     final newChats = <Chat>[];
-    final batches = (currentCount < batchSize) ? batchSize : (currentCount / batchSize).ceil();
+    final batches = (currentCount / batchSize).ceil();
 
     for (int i = 0; i < batches; i++) {
       List<Chat> temp;
       if (kIsWeb) {
         temp = await cm.getChats(withLastMessage: true, limit: batchSize, offset: i * batchSize);
       } else {
-        temp = await Chat.getChats(limit: batchSize, offset: i * batchSize);
+        temp = await Chat.getChats(ids: ids!.skip(i * batchSize).take(batchSize).toList());
       }
 
       if (kIsWeb) {
@@ -132,8 +144,9 @@ class ChatsService extends GetxService {
       chats.value = newChats;
       loadedChatBatch.value = true;
     }
-    loadChatSuggestions();
     loadedAllChats.complete();
+    if (!kIsWeb) _reconcileNativeChats();
+    loadChatSuggestions();
     Logger.info("Finished fetching chats (${chats.length}).", tag: "ChatBloc");
     // update share targets
     if (Platform.isAndroid) {
@@ -184,8 +197,40 @@ class ChatsService extends GetxService {
     }
   }
 
+  QueryBuilder<Chat> _visibleChatsQuery() => Database.chats.query(
+        Chat_.dateDeleted.isNull().and(Chat_.isRoutingStub.equals(false).or(Chat_.isRoutingStub.isNull())),
+      );
+
+  void _reconcileNativeChats() {
+    final query = _visibleChatsQuery().build();
+    try {
+      _reconcileMembership(query.findIds());
+    } finally {
+      query.close();
+    }
+  }
+
+  void _reconcileMembership(List<int> ids) {
+    final pending = ids.toSet();
+    final visible = chats.where((chat) {
+      final id = chat.id;
+      return id != null && pending.remove(id);
+    }).toList();
+    currentCount = ids.length;
+    hasChats.value = ids.isNotEmpty;
+    if (pending.isEmpty && visible.length == chats.length) return;
+
+    for (final chat in Database.chats.getMany(pending.toList()).whereType<Chat>()) {
+      if (chat.dateDeleted != null || chat.isRoutingStub) continue;
+      cm.createChatController(chat);
+      visible.add(chat);
+    }
+    chats.value = visible..sort(Chat.sort);
+  }
+
   @override
   void onClose() {
+    _membershipUpdate?.cancel();
     countSub.cancel();
     super.onClose();
   }
@@ -215,7 +260,7 @@ class ChatsService extends GetxService {
   }
 
   Future<void> addChat(Chat toAdd) async {
-    if (toAdd.isRoutingStub) return;
+    if (toAdd.isRoutingStub || updateChat(toAdd, shouldSort: true)) return;
     chats.add(toAdd);
     cm.createChatController(toAdd);
     sort();
@@ -237,7 +282,9 @@ class ChatsService extends GetxService {
           "tag": NotificationsService.NEW_MESSAGE_TAG
         }
       );
-      backend.markRead(c, ss.settings.enablePrivateAPI.value && ss.settings.privateMarkChatAsRead.value);
+      if (!c.isLocalSms) {
+        backend.markRead(c, ss.settings.enablePrivateAPI.value && ss.settings.privateMarkChatAsRead.value);
+      }
     }
     Database.chats.putMany(_chats);
   }

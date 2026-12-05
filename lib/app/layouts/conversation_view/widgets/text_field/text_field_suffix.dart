@@ -240,7 +240,9 @@ class _TextFieldSuffixState extends OptimizedState<TextFieldSuffix> {
                   ? CrossFadeState.showSecond
                   : CrossFadeState.showFirst,
               duration: const Duration(milliseconds: 150),
-              firstChild: kIsWeb ? const SizedBox(height: 32, width: 32) : CallbackShortcuts(
+              firstChild: kIsWeb || widget.controller?.chat.isLocalSms == true
+                  ? const SizedBox(height: 32, width: 32)
+                  : CallbackShortcuts(
                 bindings: {
                   const SingleActivator(LogicalKeyboardKey.arrowLeft): () {
                     widget.controller?.lastFocusedNode.requestFocus();

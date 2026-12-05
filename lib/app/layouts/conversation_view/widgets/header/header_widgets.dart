@@ -68,7 +68,9 @@ class ManualMarkState extends OptimizedState<ManualMark> {
               setState(() {
                 marking = true;
               });
-              if (!marked) {
+              if (chat.isLocalSms) {
+                chat.toggleHasUnread(marked, force: true, privateMark: false);
+              } else if (!marked) {
                 await backend.markRead(chat, ss.settings.privateMarkChatAsRead.value);
               } else {
                 await backend.markUnread(chat);

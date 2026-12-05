@@ -28,19 +28,22 @@ class ChatLifecycleManager {
           chat = _chat.merge(chat);
         }
       });
-      // listen for contacts update (this listens for all chats)
+      // Keep participants cached by the list and the active conversation in sync.
       eventDispatcher.stream.listen((event) {
-        if (event.item1 != 'update-contacts') return;
-        if (event.item2.isNotEmpty) {
-          for (Handle h in chat.participants) {
-            if (event.item2.first.contains(h.contactRelation.targetId)) {
-              final contact = Database.contacts.get(h.contactRelation.targetId);
-              h.contactRelation.target = contact;
-            }
-            if (event.item2.last.contains(h.id)) {
-              h = Database.handles.get(h.id!)!;
-            }
+        final changes = event.item2;
+        if (event.item1 != 'update-contacts' || changes == null || changes.isEmpty) return;
+        var updated = false;
+        for (final handle in chat.participants) {
+          if (changes.last.contains(handle.id)) {
+            handle.contactRelation.target = Database.handles.get(handle.id!)?.contact;
+            updated = true;
+          } else if (changes.first.contains(handle.contactRelation.targetId)) {
+            handle.contactRelation.target = Database.contacts.get(handle.contactRelation.targetId);
+            updated = true;
           }
+        }
+        if (updated) {
+          chat.getTitle();
           chats.updateChat(chat, override: true);
         }
       });

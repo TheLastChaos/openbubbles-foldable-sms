@@ -42,6 +42,14 @@ class NativeSyncIsolateHandler : MethodCallHandlerImpl() {
             return
         }
 
+        val callbackHandle = context.getSharedPreferences("FlutterSharedPreferences", 0)
+            .getLong("flutter.backgroundSyncIsolate", -1)
+        val callbackInfo = FlutterCallbackInformation.lookupCallbackInformation(callbackHandle)
+        if (callbackInfo == null) {
+            mainresult.error("SYNC_CALLBACK_MISSING", "iCloud sync is unavailable until app startup finishes.", null)
+            return
+        }
+
         FlutterMain.startInitialization(context)
         FlutterMain.ensureInitializationComplete(context, null)
 
@@ -49,20 +57,28 @@ class NativeSyncIsolateHandler : MethodCallHandlerImpl() {
         val info = ApplicationInfoLoader.load(context)
         val workerEngine = FlutterEngine(context)
         engine = workerEngine
-        MethodChannel(workerEngine.dartExecutor.binaryMessenger, Constants.methodChannel).setMethodCallHandler {
-                call, result -> run {
-            if (call.method == "ready") {
-                Log.d(Constants.logTag, "Dart engine is ready!")
-                mainresult.success(null)
-            } else if (call.method == "exit") {
-                workerEngine.destroy()
-                engine = null
-            } else {
-                MethodCallHandler().methodCallHandler(call, result, context)
+        var ready = false
+        MethodChannel(workerEngine.dartExecutor.binaryMessenger, Constants.methodChannel)
+            .setMethodCallHandler { workerCall, result ->
+                when (workerCall.method) {
+                    "ready" -> {
+                        if (!ready) {
+                            ready = true
+                            mainresult.success(null)
+                        }
+                        result.success(null)
+                    }
+                    "exit" -> {
+                        if (!ready) {
+                            mainresult.error("SYNC_START_FAILED", "iCloud sync could not start.", null)
+                        }
+                        result.success(null)
+                        engine = null
+                        workerEngine.destroy()
+                    }
+                    else -> MethodCallHandler().methodCallHandler(workerCall, result, context)
+                }
             }
-        }
-        }
-        val callbackInfo = FlutterCallbackInformation.lookupCallbackInformation(context.getSharedPreferences("FlutterSharedPreferences", 0).getLong("flutter.backgroundSyncIsolate", -1))
         val callback = DartExecutor.DartCallback(context.assets, info.flutterAssetsDir, callbackInfo)
 
         Log.d(Constants.logTag, "Executing Dart callback")

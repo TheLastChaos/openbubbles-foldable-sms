@@ -1,4 +1,3 @@
-import 'dart:async';
 import 'dart:math';
 
 import 'package:bluebubbles/app/layouts/conversation_view/widgets/message/typing/typing_indicator.dart';
@@ -10,7 +9,6 @@ import 'package:bluebubbles/app/layouts/conversation_list/widgets/tile/pinned_ti
 import 'package:bluebubbles/app/layouts/conversation_view/widgets/message/reaction/reaction.dart';
 import 'package:bluebubbles/app/wrappers/stateful_boilerplate.dart';
 import 'package:bluebubbles/app/components/avatars/contact_avatar_group_widget.dart';
-import 'package:bluebubbles/database/database.dart';
 import 'package:bluebubbles/database/models.dart';
 import 'package:bluebubbles/services/services.dart';
 import 'package:flutter/cupertino.dart';
@@ -137,7 +135,7 @@ class _PinnedConversationTileState extends CustomState<PinnedConversationTile, v
                                 PinnedIndicators(width: maxWidth, controller: controller),
                               ],
                             ),
-                            ChatTitle(width: maxWidth, parentController: controller),
+                            _PinnedChatTitle(width: maxWidth, controller: controller),
                           ],
                         ),
                         ReactionIcon(width: maxWidth, parentController: controller),
@@ -252,117 +250,34 @@ class _MuteIconState extends CustomState<MuteIcon, void, ConversationTileControl
   }
 }
 
-class ChatTitle extends CustomStateful<ConversationTileController> {
+class _PinnedChatTitle extends StatelessWidget {
+  const _PinnedChatTitle({required this.width, required this.controller});
+
   final double width;
-
-  const ChatTitle({Key? key, required this.width, required super.parentController});
-
-  @override
-  State<StatefulWidget> createState() => _ChatTitleState();
-}
-
-class _ChatTitleState extends CustomState<ChatTitle, void, ConversationTileController> {
-  String title = "Unknown";
-  late final StreamSubscription sub;
-  String? cachedDisplayName = "";
-  List<Handle> cachedParticipants = [];
-
-  @override
-  void initState() {
-    super.initState();
-    tag = "${controller.chat.guid}-pinned";
-    // keep controller in memory since the widget is part of a list
-    // (it will be disposed when scrolled out of view)
-    forceDelete = false;
-    cachedDisplayName = controller.chat.displayName;
-    cachedParticipants = controller.chat.handles;
-    title = controller.chat.getTitle();
-    // run query after render has completed
-    if (!kIsWeb) {
-      updateObx(() {
-        final titleQuery = Database.chats.query(Chat_.guid.equals(controller.chat.guid)).watch();
-        sub = titleQuery.listen((Query<Chat> query) async {
-          final chat = controller.chat.id == null
-              ? null
-              : await runAsync(() {
-                  return Database.chats.get(controller.chat.id!);
-                });
-          if (chat == null) return;
-          // check if we really need to update this widget
-          if (chat.displayName != cachedDisplayName || chat.handles.length != cachedParticipants.length) {
-            final newTitle = chat.getTitle();
-            if (newTitle != title) {
-              setState(() {
-                title = newTitle;
-              });
-            }
-          }
-          cachedDisplayName = chat.displayName;
-          cachedParticipants = chat.handles;
-        });
-      });
-    } else {
-      sub = WebListeners.chatUpdate.listen((chat) {
-        if (chat.guid == controller.chat.guid) {
-          // check if we really need to update this widget
-          if (chat.displayName != cachedDisplayName
-              || chat.participants.length != cachedParticipants.length) {
-            final newTitle = chat.getTitle();
-            if (newTitle != title) {
-              setState(() {
-                title = newTitle;
-              });
-            }
-          }
-          cachedDisplayName = chat.displayName;
-          cachedParticipants = chat.participants;
-        }
-      });
-    }
-  }
-
-  @override
-  void dispose() {
-    sub.cancel();
-    super.dispose();
-  }
+  final ConversationTileController controller;
 
   @override
   Widget build(BuildContext context) {
     return Container(
-      padding: EdgeInsets.symmetric(
-        vertical: widget.width * 0.075,
-      ),
+      padding: EdgeInsets.symmetric(vertical: width * 0.075),
       child: Obx(() {
-        final hideInfo = ss.settings.redactedMode.value && ss.settings.hideContactInfo.value;
         final style = context.theme.textTheme.bodyMedium!.apply(
           color: controller.shouldHighlight.value
               ? context.theme.colorScheme.onBubble(context, controller.chat.isIMessage)
               : context.theme.colorScheme.outline,
           fontSizeFactor: controller.chat.isPinned! ? 0.95 : 1,
         );
-        String _title = title;
-        if (hideInfo) {
-          _title = controller.chat.participants.length > 1 ? "Group Chat" : controller.chat.participants[0].fakeName;
-        }
-
         return SizedBox(
           height: style.height! * style.fontSize! * 2,
           child: OverflowBox(
-            maxWidth: widget.width + 16,
+            maxWidth: width + 16,
             child: Align(
               alignment: Alignment.center,
-              child: RichText(
-                text: TextSpan(
-                  children: MessageHelper.buildEmojiText(
-                    _title,
-                    style,
-                  ),
-                  style: style,
-                ),
-                overflow: TextOverflow.ellipsis,
-                textAlign: TextAlign.center,
+              child: ChatTitle(
+                parentController: controller,
+                style: style,
                 maxLines: 2,
+                textAlign: TextAlign.center,
               ),
             ),
           ),

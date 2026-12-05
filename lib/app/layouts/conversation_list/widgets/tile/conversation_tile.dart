@@ -307,122 +307,104 @@ class _ConversationTileState extends CustomState<ConversationTile, void, Convers
 }
 
 class ChatTitle extends CustomStateful<ConversationTileController> {
-  const ChatTitle({Key? key, required super.parentController, required this.style});
+  const ChatTitle({
+    super.key,
+    required super.parentController,
+    required this.style,
+    this.maxLines,
+    this.textAlign = TextAlign.start,
+  });
 
   final TextStyle style;
+  final int? maxLines;
+  final TextAlign textAlign;
 
   @override
   State<StatefulWidget> createState() => _ChatTitleState();
 }
 
 class _ChatTitleState extends CustomState<ChatTitle, void, ConversationTileController> {
-  String title = "Unknown";
-  StreamSubscription? sub;
-  String? cachedDisplayName = "";
-  List<Handle> cachedParticipants = [];
+  late String title;
+  StreamSubscription? _chatSubscription;
+  StreamSubscription? _contactsSubscription;
 
   @override
   void initState() {
     super.initState();
     tag = controller.chat.guid;
-    // keep controller in memory since the widget is part of a list
-    // (it will be disposed when scrolled out of view)
     forceDelete = false;
-    cachedDisplayName = controller.chat.displayName;
-    cachedParticipants = controller.chat.handles;
     title = controller.chat.getTitle();
-    // run query after render has completed
-    if (!kIsWeb) {
-      updateObx(() {
-        final titleQuery = Database.chats.query(Chat_.guid.equals(controller.chat.guid))
-            .watch();
-        sub = titleQuery.listen((Query<Chat> query) async {
-          final chat = controller.chat.id == null ? null : await runAsync(() {
-            return Database.chats.get(controller.chat.id!);
-          });
-          if (chat == null) return;
-          // check if we really need to update this widget
-          if (chat.displayName != cachedDisplayName
-              || chat.handles.length != cachedParticipants.length) {
-            final newTitle = chat.getTitle();
-            if (newTitle != title) {
-              setState(() {
-                title = newTitle;
-              });
-            }
-          }
-          cachedDisplayName = chat.displayName;
-          cachedParticipants = chat.handles;
-        });
+    final guid = controller.chat.guid;
+    final id = controller.chat.id;
+    if (kIsWeb) {
+      _chatSubscription = WebListeners.chatUpdate.listen((chat) {
+        if (chat.guid == guid) _updateTitle(chat);
       });
-      // listen for contacts update (if tile is active, we can update it)
-      eventDispatcher.stream.listen((event) {
-        if (event.item1 != 'update-contacts') return;
-        if (event.item2.isNotEmpty) {
-          bool changed = false;
-          for (Handle h in controller.chat.participants) {
-            if (event.item2.first.contains(h.contactRelation.targetId)) {
-              changed = true;
-              h.contactRelation.target = Database.contacts.get(h.contactRelation.targetId);
-            }
-            if (event.item2.last.contains(h.id)) {
-              changed = true;
-              h = Database.handles.get(h.id!)!;
-            }
-          }
-          if (changed) {
-            final newTitle = controller.chat.getTitle();
-            if (newTitle != title) {
-              setState(() {
-                title = newTitle;
-              });
-            }
-          }
-        }
+      return;
+    }
+
+    // Refresh cached tiles even if contacts were linked before this tile appeared.
+    updateObx(() {
+      _chatSubscription = Database.chats
+          .query(Chat_.guid.equals(guid))
+          .watch(triggerImmediately: true)
+          .listen((_) async {
+        if (id == null) return;
+        final chat = await runAsync(() => Database.chats.get(id));
+        if (mounted && chat != null) _updateTitle(chat);
       });
-    } else {
-      sub = WebListeners.chatUpdate.listen((chat) {
-        if (chat.guid == controller.chat.guid) {
-          // check if we really need to update this widget
-          if (chat.displayName != cachedDisplayName
-              || chat.participants.length != cachedParticipants.length) {
-            final newTitle = chat.getTitle();
-            if (newTitle != title) {
-              setState(() {
-                title = newTitle;
-              });
-            }
-          }
-          cachedDisplayName = chat.displayName;
-          cachedParticipants = chat.participants;
-        }
-      });
+    });
+    _contactsSubscription = eventDispatcher.stream.listen((event) {
+      final changes = event.item2;
+      if (event.item1 != 'update-contacts' || changes == null || changes.isEmpty) return;
+      final affected = controller.chat.participants.any((handle) =>
+          changes.first.contains(handle.contactRelation.targetId) || changes.last.contains(handle.id));
+      if (!affected) return;
+
+      final chat = Chat.findOne(guid: guid);
+      if (chat != null) _updateTitle(chat);
+    });
+  }
+
+  void _updateTitle(Chat chat) {
+    final newTitle = chat.getTitle();
+    if (newTitle != title) {
+      setState(() => title = newTitle);
     }
   }
 
   @override
   void dispose() {
-    if (!kIsWeb) sub?.cancel();
+    _chatSubscription?.cancel();
+    _contactsSubscription?.cancel();
     super.dispose();
   }
 
   @override
   Widget build(BuildContext context) {
     return Obx(() {
+      final chat = controller.chat;
       final hideInfo = ss.settings.redactedMode.value && ss.settings.hideContactInfo.value;
-      String _title = title;
-      if (hideInfo) {
-        _title = controller.chat.participants.length > 1 ? "Group Chat" : controller.chat.participants[0].fakeName;
-      }
-
-      return RichText(
+      final displayedTitle = !hideInfo
+          ? title
+          : (chat.isGroup ? "Group Chat" : chat.participants.firstOrNull?.fakeName ?? "Unknown");
+      final name = RichText(
         text: TextSpan(
-          children: MessageHelper.buildEmojiText(
-            _title,
-            widget.style,
-          ),
+          children: MessageHelper.buildEmojiText(displayedTitle, widget.style),
+          style: widget.style,
         ),
         overflow: TextOverflow.ellipsis,
+        textAlign: widget.textAlign,
+        maxLines: widget.maxLines,
+      );
+      if (!chat.isLocalSms) return name;
+      return Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Flexible(child: name),
+          const SizedBox(width: 6),
+          Text("SMS", style: context.theme.textTheme.labelSmall?.copyWith(color: widget.style.color)),
+        ],
       );
     });
   }

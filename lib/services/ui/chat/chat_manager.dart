@@ -129,6 +129,7 @@ class ChatManager extends GetxService {
 
   /// Fetch chat information from the server
   Future<Chat?> fetchChat(String chatGuid, {withParticipants = true, withLastMessage = false}) async {
+    if (chatGuid.startsWith(Chat.localSmsGuidPrefix)) return Chat.findOne(guid: chatGuid);
     Logger.info("Fetching full chat metadata from server. ${StackTrace.current}", tag: "Fetch-Chat");
 
     var remote = backend.getRemoteService();

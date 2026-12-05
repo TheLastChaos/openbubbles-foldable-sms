@@ -5,6 +5,7 @@ import 'dart:ui';
 import 'package:audio_waveforms/audio_waveforms.dart';
 import 'package:bluebubbles/app/components/custom/custom_bouncing_scroll_physics.dart';
 import 'package:bluebubbles/app/components/custom_text_editing_controllers.dart';
+import 'package:bluebubbles/app/layouts/chat_creator/chat_creator.dart';
 import 'package:bluebubbles/app/layouts/conversation_details/dialogs/timeframe_picker.dart';
 import 'package:bluebubbles/app/layouts/conversation_view/dialogs/custom_mention_dialog.dart';
 import 'package:bluebubbles/app/layouts/conversation_view/widgets/media_picker/text_field_attachment_picker.dart';
@@ -58,7 +59,8 @@ class ConversationTextField extends CustomStateful<ConversationViewController> {
 }
 
 class ConversationTextFieldState extends CustomState<ConversationTextField, void, ConversationViewController> with TickerProviderStateMixin {
-  final recorderController = kIsWeb ? null : RecorderController();
+  late final recorderController = kIsWeb || chat.isLocalSms ? null : RecorderController();
+  bool _sendingSms = false;
 
   // typing indicators
   String oldText = "\n";
@@ -91,7 +93,7 @@ class ConversationTextFieldState extends CustomState<ConversationTextField, void
     // Save state
     oldTextFieldSelection = controller.textController.selection;
 
-    if (controller.fromChatCreator || ss.settings.autoOpenKeyboard.value) {
+    if (!showAttachmentPicker && (controller.fromChatCreator || ss.settings.autoOpenKeyboard.value)) {
       WidgetsBinding.instance.addPostFrameCallback((_) {
         if (!mounted) return;
         if (controller.fromChatCreator) {
@@ -314,6 +316,31 @@ class ConversationTextFieldState extends CustomState<ConversationTextField, void
 
   Future<void> sendMessage({String? effect}) async {
     final text = controller.textController.text;
+    if (chat.isLocalSms) {
+      if (_sendingSms || text.trim().isEmpty) return;
+      _sendingSms = true;
+      try {
+        await controller.send(
+          controller.pickedAttachments,
+          AttributedBody.raw(text),
+          "",
+          null,
+          null,
+          null,
+          controller.pickedApp.value?.$2,
+          false,
+          controller.scheduledDate.value,
+        );
+      } catch (error) {
+        if (mounted) showSnackbar("SMS could not be sent", error.toString());
+        return;
+      } finally {
+        _sendingSms = false;
+      }
+      if (!mounted || controller.textController.text != text) return;
+      _clearDraft();
+      return;
+    }
       if (text.isEmpty && controller.subjectTextController.text.isEmpty && !ss.settings.privateAPIAttachmentSend.value && !usingRustPush) {
         if (controller.replyToMessage != null) {
           return showSnackbar("Error", "Turn on Private API Attachment Send to send replies with media!");
@@ -354,6 +381,10 @@ class ConversationTextFieldState extends CustomState<ConversationTextField, void
         false,
         controller.scheduledDate.value
       );
+    _clearDraft();
+  }
+
+  void _clearDraft() {
     controller.pickedApp.value = null;
     controller.pickedAttachments.clear();
     controller.textController.clear();
@@ -405,6 +436,22 @@ class ConversationTextFieldState extends CustomState<ConversationTextField, void
             padding: const EdgeInsets.only(bottom: 10.0, top: 10.0),
             child: 
             Row(crossAxisAlignment: CrossAxisAlignment.end, children: [
+              if (chat.isLocalSms && chat.participants.length == 1 && chat.participants.single.address.isPhoneNumber)
+                IconButton(
+                  icon: const Icon(CupertinoIcons.chat_bubble),
+                  tooltip: "Open iMessage for this contact",
+                  onPressed: () {
+                    final recipient = chat.participants.single;
+                    ns.pushAndRemoveUntil(
+                      context,
+                      ChatCreator(
+                        initialSelected: [SelectedContact(displayName: recipient.displayName, address: recipient.address)],
+                      ),
+                      (route) => route.isFirst,
+                    );
+                  },
+                ),
+              if (!chat.isLocalSms)
               IconButton(
                 icon: Icon(
                   iOS
@@ -485,7 +532,7 @@ class ConversationTextFieldState extends CustomState<ConversationTextField, void
                   }
                 },
               ),
-              if (!kIsWeb && !Platform.isAndroid && (kIsWeb ? GIPHY_API_KEY : dotenv.get('GIPHY_API_KEY')) != "")
+              if (!chat.isLocalSms && !kIsWeb && !Platform.isAndroid && (kIsWeb ? GIPHY_API_KEY : dotenv.get('GIPHY_API_KEY')) != "")
                 IconButton(
                     icon: Icon(Icons.gif, color: context.theme.colorScheme.outline, size: 28),
                     onPressed: () async {
@@ -535,7 +582,7 @@ class ConversationTextFieldState extends CustomState<ConversationTextField, void
                     }
                   },
                 ),
-              if (kIsDesktop && !Platform.isLinux)
+              if (!chat.isLocalSms && kIsDesktop && !Platform.isLinux)
                 IconButton(
                   icon: Icon(iOS ? CupertinoIcons.location_solid : Icons.location_on_outlined, color: context.theme.colorScheme.outline, size: 28),
                   onPressed: () async {
@@ -555,7 +602,7 @@ class ConversationTextFieldState extends CustomState<ConversationTextField, void
                       recorderController: recorderController,
                       sendMessage: sendMessage,
                     ),
-                    if (!kIsWeb)
+                    if (recorderController != null)
                       Positioned(
                           top: 0,
                           bottom: 0,
@@ -623,7 +670,7 @@ class ConversationTextFieldState extends CustomState<ConversationTextField, void
               duration: const Duration(milliseconds: 250),
               curve: Curves.easeIn,
               alignment: Alignment.bottomCenter,
-              child: !showAttachmentPicker
+              child: chat.isLocalSms || !showAttachmentPicker
                   ? SizedBox(width: ns.width(context))
                   : OptionalBackdrop(
                     child: AttachmentPicker(
@@ -784,6 +831,7 @@ class TextFieldComponent extends StatefulWidget {
     required this.sendMessage,
     this.focusNode,
     this.initialAttachments = const [],
+    this.transportLabel,
   });
 
   final SpellCheckTextEditingController? subjectTextController;
@@ -794,6 +842,7 @@ class TextFieldComponent extends StatefulWidget {
   final FocusNode? focusNode;
 
   final List<PlatformFile> initialAttachments;
+  final String? transportLabel;
 
   @override
   State<StatefulWidget> createState() => TextFieldComponentState();
@@ -801,13 +850,13 @@ class TextFieldComponent extends StatefulWidget {
 
 
 class TextFieldComponentState extends State<TextFieldComponent> {
-  late final ConversationViewController? controller;
+  ConversationViewController? get controller => widget.controller;
   late final FocusNode? focusNode;
   late final RecorderController? recorderController;
   late final List<PlatformFile> initialAttachments;
   late final MentionTextEditingController textController;
   late final SpellCheckTextEditingController? subjectTextController;
-  late final Future<void> Function({String? effect}) sendMessage;
+  Future<void> Function({String? effect}) get sendMessage => widget.sendMessage;
 
   late final ValueNotifier<bool> isRecordingNotifier;
   TextFieldComponentState() : isRecordingNotifier = ValueNotifier<bool>(false);
@@ -815,14 +864,11 @@ class TextFieldComponentState extends State<TextFieldComponent> {
   @override
   void initState() {
     super.initState();
-    controller = widget.controller;
     focusNode = widget.focusNode;
     recorderController = widget.recorderController;
     initialAttachments = widget.initialAttachments;
     textController = widget.textController;
     subjectTextController = widget.subjectTextController;
-    sendMessage = widget.sendMessage;
-
     // add a listener to recorderController to update isRecordingNotifier
     recorderController?.addListener(() {
       isRecordingNotifier.value = recorderController?.isRecording ?? false;
@@ -850,6 +896,8 @@ class TextFieldComponentState extends State<TextFieldComponent> {
   Widget build(BuildContext context) {
     final txtController = controller?.textController ?? textController;
     final subjController = controller?.subjectTextController ?? subjectTextController;
+    final transportLabel = widget.transportLabel ??
+        (!kIsWeb && Platform.isAndroid && !isChatCreator ? (chat!.isIMessage ? "iMessage" : "SMS") : null);
     return Focus(
       onKeyEvent: (_, ev) => handleKey(_, ev, context, isChatCreator),
       child: Padding(
@@ -880,7 +928,15 @@ class TextFieldComponentState extends State<TextFieldComponent> {
             child: Column(
               mainAxisSize: MainAxisSize.min,
               children: [
-                if (!isChatCreator) ReplyHolder(controller: controller!),
+                if (transportLabel != null)
+                  Align(
+                    alignment: AlignmentDirectional.centerStart,
+                    child: Padding(
+                      padding: const EdgeInsetsDirectional.only(start: 12, top: 4, end: 12),
+                      child: Text(transportLabel, style: context.theme.textTheme.labelSmall),
+                    ),
+                  ),
+                if (!isChatCreator && !chat!.isLocalSms) ReplyHolder(controller: controller!),
                 if (initialAttachments.isNotEmpty || !isChatCreator)
                   PickedAttachmentsHolder(
                     controller: controller,
@@ -968,10 +1024,9 @@ class TextFieldComponentState extends State<TextFieldComponent> {
                           ? "New Message"
                           : ss.settings.recipientAsPlaceholder.value == true
                               ? isRecording ? "" : chat!.getTitle()
-                              : (chat!.isTextForwarding && !isRecording)
-                                  ? "Text Message"
-                                  : (!isRecording) // Only show iMessage when not recording
-                                    ? "iMessage" : "",
+                              : isRecording
+                                  ? ""
+                                  : chat!.isIMessage ? "iMessage" : "Text Message",
                       enabledBorder: InputBorder.none,
                       border: InputBorder.none,
                       focusedBorder: InputBorder.none,
@@ -1016,6 +1071,10 @@ class TextFieldComponentState extends State<TextFieldComponent> {
   }
 
   void onContentCommit(KeyboardInsertedContent content) async {
+    if (chat?.isLocalSms == true || widget.transportLabel == "SMS") {
+      showSnackbar("SMS", "SMS supports plain text.");
+      return;
+    }
     // Add some debugging logs
     Logger.info("[Content Commit] Keyboard received content");
     Logger.info("  -> Content Type: ${content.mimeType}");

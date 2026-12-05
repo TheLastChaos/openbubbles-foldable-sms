@@ -1,8 +1,16 @@
-# OpenBubbles
+# OpenBubbles Foldable SMS
+
+An unofficial Android fork of [OpenBubbles](https://github.com/OpenBubbles/openbubbles-app), based on the [foldable-layout fork](https://github.com/michaelmendoza42/openbubbles-app-foldable). It adds two-way, plain-text carrier SMS in the app, imports SMS history from Android’s shared message store, and keeps SMS and iMessage conversations in the same list as separate threads. Google Messages can remain the default SMS app.
+
+Two-way SMS was confirmed on a Galaxy Z Fold 8. Live iMessage send and reply still need verification on a phone. The alpha sends plain-text carrier SMS and supports iMessage attachments. MMS sending and RCS are unavailable.
+
+[Build the ARM64 alpha](BUILDING.md) to install it alongside standard OpenBubbles. The build requires a matching native library from a local copy of OpenBubbles 1.15.0.
+
+## Upstream OpenBubbles
 
 OpenBubbles is an open-source and cross-platform ecosystem of apps aimed to bring Apple platform services to Android and Windows! With OpenBubbles, you'll be able to send messages, media, and much more to your friends and family.
 
-**Please note that OpenBubbles requires access to a Mac and an Apple ID to function!
+**Upstream iMessage setup requires access to a Mac and an Apple ID.**
 
 Key Features:
 
@@ -19,7 +27,7 @@ Key Features:
 - Create and manage group chats
 - Add an icon to personalize your group chat 
 - Send images and videos
-- Forward SMS and MMS to/from connected Macs or other devices with OpenBubbles 
+- Forward SMS to/from connected Macs or other devices with OpenBubbles
 
 If you need help setting up the app, have any issues or feature requests, or just want to come hang out, feel free to join our Discord, linked below! We hope you enjoy using the app!
 

@@ -6,6 +6,7 @@ import 'package:bluebubbles/app/components/custom_text_editing_controllers.dart'
 import 'package:bluebubbles/app/layouts/settings/pages/profile/posterkit.dart';
 import 'package:bluebubbles/app/wrappers/stateful_boilerplate.dart';
 import 'package:bluebubbles/database/models.dart';
+import 'package:bluebubbles/services/local_sms_service.dart';
 import 'package:bluebubbles/services/network/backend_service.dart';
 import 'package:bluebubbles/services/services.dart';
 import 'package:emojis/emoji.dart';
@@ -114,7 +115,7 @@ class ConversationViewController extends StatefulController with GetSingleTicker
 
   void triggerTypingIndicator() {
     // don't send a bunch of duplicate events for every typing change
-    if (!ss.settings.enablePrivateAPI.value || !(chat.autoSendTypingIndicators ?? ss.settings.privateSendTypingIndicators.value)) return;
+    if (chat.isLocalSms || !ss.settings.enablePrivateAPI.value || !(chat.autoSendTypingIndicators ?? ss.settings.privateSendTypingIndicators.value)) return;
     _debounceTyping?.cancel();
     if (_debounceTyping == null) {
       var a = pickedApp.value?.$2.appData?.firstOrNull;
@@ -260,6 +261,13 @@ class ConversationViewController extends StatefulController with GetSingleTicker
   }
 
   Future<void> send(List<PlatformFile> attachments, AttributedBody text, String subject, String? replyGuid, int? replyPart, String? effectId, PayloadData? payload, bool isAudioMessage, DateTime? scheduledDate) async {
+    if (chat.isLocalSms) {
+      if (attachments.isNotEmpty || subject.isNotEmpty || payload != null || isAudioMessage || scheduledDate != null) {
+        throw StateError("SMS supports plain text to one recipient.");
+      }
+      await localSms.send(chat, text.string);
+      return;
+    }
     sendFunc?.call(Tuple7(attachments, text, subject, replyGuid, replyPart, effectId, payload), isAudioMessage, scheduledDate);
   }
 

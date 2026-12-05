@@ -25,7 +25,9 @@ import 'package:collection/collection.dart';
 import 'package:crypto/crypto.dart';
 import 'package:ffmpeg_kit_flutter_new/ffmpeg_kit.dart';
 import 'package:flutter/cupertino.dart';
+import 'package:flutter/foundation.dart' show kIsWeb;
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_rust_bridge/flutter_rust_bridge.dart';
 import 'package:get/get.dart';
 import 'package:in_app_purchase_android/billing_client_wrappers.dart';
@@ -74,47 +76,66 @@ class SyncIsolate {
 Future<void> backgroundSyncIsolate() async {
   final receive = ReceivePort();
   ui.IsolateNameServer.registerPortWithName(receive.sendPort, "bg_sync");
-  List<SendPort> ports = [];
+  final ports = <SendPort>[];
+  String? currentStatus = "Starting Sync...";
 
   receive.listen((port) {
-    ports.add(port);
+    if (port is SendPort) {
+      ports.add(port);
+      port.send(currentStatus);
+    }
   });
 
-  await StartupTasks.initIsolateServices();
-
-  pushService.isSyncing.listen((value) {
-    notif.createSyncStatusNotification(value);
-
-    ports.retainWhere((port) {
-      try {
-        port.send(value);
-        return true;
-      } catch (e) {
-        Logger.error("failed to send status", error: e);
-        return false;
-      }
-    });
-  });
-
-  chats.restoring = true;
-
-  await pushService.initFuture;
-  String? emsg;
-
+  var initialized = false;
+  var failed = false;
   try {
-    await pushService.doCloudKitSyncPrivate();
-  } catch (e) {
-    emsg = e.toString();
-    rethrow;
-  } finally {
-    pushService.isSyncing.value = null;
-    chats.restoring = false;
-    if (emsg != null) notif.createSyncFailed(emsg);
-    ui.IsolateNameServer.removePortNameMapping("bg_sync");
-    mcs.invokeMethod("exit");
-  }
+    await StartupTasks.initIsolateServices();
+    initialized = true;
+    pushService.isSyncing.listen((value) {
+      currentStatus = value;
+      for (final port in ports) {
+        port.send(value);
+      }
+      notif.createSyncStatusNotification(value).catchError((Object error, StackTrace stack) {
+        Logger.warn("Could not display iCloud sync status", error: error, trace: stack);
+      });
+    });
 
+    chats.restoring = true;
+    await pushService.initFuture;
+    await pushService.doCloudKitSyncPrivate();
+  } catch (error, stack) {
+    failed = true;
+    Logger.error("iCloud message history sync failed", error: error, trace: stack);
+    for (final port in ports) {
+      port.send(_cloudSyncFailedSignal);
+    }
+    if (initialized) {
+      try {
+        await notif.createSyncFailed("Open Messages in iCloud and tap Sync Now to retry.");
+      } catch (error, stack) {
+        Logger.warn("Could not display iCloud sync failure", error: error, trace: stack);
+      }
+    }
+  } finally {
+    if (initialized) {
+      chats.restoring = false;
+      if (!failed) pushService.isSyncing.value = null;
+    }
+    for (final port in ports) {
+      port.send(null);
+    }
+    ui.IsolateNameServer.removePortNameMapping("bg_sync");
+    receive.close();
+    try {
+      await const MethodChannel('com.bluebubbles.messaging').invokeMethod('exit');
+    } catch (error, stack) {
+      Logger.warn("Could not close the iCloud sync worker", error: error, trace: stack);
+    }
+  }
 }
+
+const _cloudSyncFailedSignal = 'cloud-sync-failed';
 
 // utils for communicating between dart and rustpush.
 class RustPushBBUtils {
@@ -134,16 +155,19 @@ class RustPushBBUtils {
     return mHandle;
   }
 
-  static String formatAddress(String e) {
-    if (e.isEmail) {
-      return e;
+  static Future<String> formatAddress(String address) async {
+    if (address.isEmail) return address;
+    if (!kIsWeb && Platform.isAndroid) {
+      final normalized = await TelephonyPlus().normalizeSmsAddress(address);
+      if (normalized.startsWith("+")) address = normalized;
     }
-    var parsed = PhoneNumberUtil.instance.parse(e, "US");
+    final region = ui.PlatformDispatcher.instance.locale.countryCode ?? "US";
+    final parsed = PhoneNumberUtil.instance.parse(address, region);
     return PhoneNumberUtil.instance.format(parsed, PhoneNumberFormat.e164);
   }
 
   static Future<String> formatAndAddPrefix(String e) async {
-    var address = formatAddress(e);
+    final address = await formatAddress(e);
     if (address.isEmail) {
       return "mailto:$address";
     } else {
@@ -428,6 +452,9 @@ class RustPushBackend implements BackendService {
   @override
   Future<Chat> createChat(List<String> addresses, AttributedBody? message, String service,
       {CancelToken? cancelToken, String? existingGuid}) async {
+    if (service == "SMS" && message != null && addresses.length != 1) {
+      throw StateError("SMS supports one recipient.");
+    }
     var handle = service == "SMS" ? await getDefaultSMSHandle() : await getDefaultHandle();
     var formattedHandles = addresses.map((e) => RustPushBBUtils.rustHandleToBB(e)).toList();
     var chat = Chat(
@@ -509,9 +536,7 @@ class RustPushBackend implements BackendService {
 
   @override
   Future<Message> sendAttachment(Chat chat, Message m, bool isAudioMessage, Attachment att, {void Function(int p1, int p2)? onSendProgress, CancelToken? cancelToken}) async {
-    if (chat.isRpSms && !smsForwardingEnabled()) {
-      throw Exception("SMS is not enabled (enable in settings -> user)");
-    }
+    if (!chat.isIMessage) throw StateError("SMS supports plain text.");
     var stream = api.uploadAttachment(
         aps: pushService.state!.conn,
         path: att.getFile().path!,
@@ -844,12 +869,16 @@ class RustPushBackend implements BackendService {
 
   @override
   Future<Message> sendMessage(Chat chat, Message m, {CancelToken? cancelToken}) async {
+    if (chat.isLocalSms || (!chat.isIMessage && (chat.participants.length != 1 ||
+        m.hasAttachments || (m.subject?.isNotEmpty ?? false) || m.payloadData != null))) {
+      throw StateError("SMS supports plain text to one recipient.");
+    }
     if (chat.isRpSms && !smsForwardingEnabled()) {
       throw Exception("SMS is not enabled (enable in settings -> user)");
     }
     api.LinkMeta? linkMeta;
     try {
-      if (m.fullText.replaceAll("\n", " ").hasUrl && !MetadataHelper.mapIsNotEmpty(m.metadata) && !m.hasApplePayloadData) {
+      if (chat.isIMessage && m.fullText.replaceAll("\n", " ").hasUrl && !MetadataHelper.mapIsNotEmpty(m.metadata) && !m.hasApplePayloadData) {
         var metadata = await MetadataHelper.fetchMetadata(m).timeout(const Duration(seconds: 15));
         
         if (MetadataHelper.isNotEmpty(metadata)) {
@@ -971,6 +1000,7 @@ class RustPushBackend implements BackendService {
 
   @override
   Future<bool> markRead(Chat chat, bool notifyOthers) async {
+    if (chat.isLocalSms) return true;
     if (chat.isRpSms) notifyOthers = false;
     var latestMsg = chat.latestMessage.guid;
     var data = await chat.getConversationData();
@@ -993,6 +1023,7 @@ class RustPushBackend implements BackendService {
 
   @override
   Future<bool> markUnread(Chat chat) async {
+    if (chat.isLocalSms) return true;
     var latestMsg = chat.latestMessage.guid;
     var data = await chat.getConversationData();
     data.participants = [await chat.ensureHandle()];
@@ -1270,7 +1301,7 @@ class RustPushBackend implements BackendService {
 
   @override
   void startedTyping(Chat c, [iMessageAppData? appdata]) async {
-    if (c.isRpSms) return;
+    if (c.isRpSms || c.isLocalSms) return;
     var msg = await api.newMsg(
       conversation: await c.getConversationData(),
       sender: await c.ensureHandle(),
@@ -1284,7 +1315,7 @@ class RustPushBackend implements BackendService {
 
   @override
   void stoppedTyping(Chat c) async {
-    if (c.isRpSms) return;
+    if (c.isRpSms || c.isLocalSms) return;
     var msg = await api.newMsg(
       conversation: await c.getConversationData(),
       sender: await c.ensureHandle(),
@@ -2159,40 +2190,65 @@ class RustPushService extends GetxService {
         "close": true
       });
       ui.IsolateNameServer.removePortNameMapping("bg_sync");
+      _cloudSyncStatusPort?.close();
+      _cloudSyncStatusPort = null;
       pushService.isSyncing.value = null;
       chats.restoring = false;
     }
   }
 
-  Rxn<String> isSyncing = Rxn(null);
+  final Rxn<String> isSyncing = Rxn(null);
+  final RxBool cloudSyncFailed = false.obs;
+  ReceivePort? _cloudSyncStatusPort;
+
   Future<void> doCloudKitSync() async {
-    if (kIsDesktop) {
-      chats.restoring = true;
-      try {
-        await pushService.doCloudKitSyncPrivate();
-      } finally {
-        pushService.isSyncing.value = null;
-        chats.restoring = false;
-      }
-      return;
-    }
-    var syncing = ui.IsolateNameServer.lookupPortByName("bg_sync");
-    if (syncing != null) {
-      Logger.warn("Already syncing, not syncing again!");
-      return;
-    }
+    if (isSyncing.value != null) return;
+    if (!kIsDesktop && ui.IsolateNameServer.lookupPortByName("bg_sync") != null) return;
+
+    cloudSyncFailed.value = false;
     isSyncing.value = "Starting Sync...";
-    await mcs.invokeMethod("native-sync-isolate");
-    
-    var port = ReceivePort();
-    port.listen((data) {
-      if (data == null) {
-        ss.prefs.reload(); // to get the new final sync time
+    try {
+      if (kIsDesktop) {
+        await doCloudKitSyncPrivate();
+        isSyncing.value = null;
+        return;
       }
-      isSyncing.value = data;
+
+      await mcs.invokeMethod("native-sync-isolate").timeout(const Duration(seconds: 30));
+      final worker = ui.IsolateNameServer.lookupPortByName("bg_sync");
+      if (worker == null) throw StateError("iCloud sync worker is unavailable");
+      _listenForCloudSyncUpdates(worker);
+    } catch (error, stack) {
+      Logger.error("iCloud message history sync failed", error: error, trace: stack);
+      if (!kIsDesktop && ui.IsolateNameServer.lookupPortByName("bg_sync") == null) {
+        try {
+          await mcs.invokeMethod("native-sync-isolate", {"close": true});
+        } catch (error, stack) {
+          Logger.warn("Could not reset the iCloud sync worker", error: error, trace: stack);
+        }
+      }
+      cloudSyncFailed.value = true;
+      isSyncing.value = null;
+    }
+  }
+
+  void _listenForCloudSyncUpdates(SendPort worker) {
+    _cloudSyncStatusPort?.close();
+    final port = ReceivePort();
+    _cloudSyncStatusPort = port;
+    port.listen((event) {
+      if (event == _cloudSyncFailedSignal) {
+        cloudSyncFailed.value = true;
+      } else if (event is String) {
+        isSyncing.value = event;
+      } else if (event == null) {
+        ss.prefs.reload();
+        isSyncing.value = null;
+        port.close();
+        _cloudSyncStatusPort = null;
+      }
     });
-    syncing = ui.IsolateNameServer.lookupPortByName("bg_sync");
-    syncing!.send(port.sendPort);
+    worker.send(port.sendPort);
   }
 
   String formatBytes(int bytes, [int decimals = 2]) {
@@ -2239,7 +2295,8 @@ class RustPushService extends GetxService {
     for (var message in messages) {
       // counter += 1;
       // Logger.info("Processing message $counter of ${messages.length}");
-      if (message.chat.target?.isRpSms == true) {
+      final chat = message.chat.target;
+      if (chat?.isRpSms == true || chat?.isLocalSms == true) {
         message.ckSyncState = true;
         continue;
       }
@@ -2328,12 +2385,13 @@ class RustPushService extends GetxService {
   Future<void> doCloudKitSyncPrivate() async {
     isSyncing.value = "Syncing Now...";
 
-    var isInClique = await api.isInClique(keychain: pushService.state!.icloudServices!.keychain!);
-    if (!isInClique) {
-      Logger.warn("Skipping sync because we are no longer in the clique!");
-      ss.settings.cloudSyncingEnabled.value = false;
-      ss.saveSettings();
-      return;
+    final services = pushService.state?.icloudServices;
+    final keychain = services?.keychain;
+    if (keychain == null || services?.cloudMessagesClient == null) {
+      throw StateError("iCloud message history requires a configured iCloud keychain");
+    }
+    if (!await api.isInClique(keychain: keychain)) {
+      throw StateError("iCloud message history requires a trusted iCloud device");
     }
 
     if (ss.prefs.getStringList("messageDeletionIds-1")?.isNotEmpty ?? false) {
@@ -2415,7 +2473,7 @@ class RustPushService extends GetxService {
         }
       }
 
-      ss.prefs.setString("chatSyncToken", base64Encode(token));
+      await ss.prefs.setString("chatSyncToken", base64Encode(token));
     }  
 
     if (downloadPfPics.isNotEmpty) {
@@ -2487,7 +2545,7 @@ class RustPushService extends GetxService {
       attCount += items3.length;
       isSyncing.value = "Downloaded $attCount attachments";
 
-      ss.prefs.setString("attachmentSyncToken", base64Encode(token3));
+      await ss.prefs.setString("attachmentSyncToken", base64Encode(token3));
     }
 
     int localUnchanged = 0;
@@ -2506,6 +2564,7 @@ class RustPushService extends GetxService {
       currentState = state2;
 
       List<String> dupDeleteMessages = [];
+      final updatedChatIds = <int>{};
       Logger.info("Syncing group of ${items2.length} messages, total $totalMessages");
       totalMessages += items2.length;
 
@@ -2542,12 +2601,25 @@ class RustPushService extends GetxService {
             remoteSaved++;
             continue;
           } // don't overwrite existing
-          var message = Message();
-          message.applyFromCloud(item.value!, item.key);
-          remoteNew++;
+          final chatId = Message().applyFromCloud(item.value!, item.key);
+          if (chatId != null) {
+            updatedChatIds.add(chatId);
+            remoteNew++;
+          }
         } catch (e, s) {
-          Logger.error("Failed to sync attachment ${item.key}", error: e, trace: s);
+          Logger.error("Failed to sync message ${item.key}", error: e, trace: s);
         }
+      }
+
+      if (updatedChatIds.isNotEmpty) {
+        Database.runInTransaction(TxMode.write, () {
+          for (final chat in Database.chats.getMany(updatedChatIds.toList()).whereType<Chat>()) {
+            final latest = chat.dbLatestMessage.dateCreated;
+            if (chat.dbOnlyLatestMessageDate == latest) continue;
+            chat.dbOnlyLatestMessageDate = latest;
+            Database.chats.put(chat);
+          }
+        });
       }
 
       if (dupDeleteMessages.isNotEmpty) {
@@ -2567,7 +2639,7 @@ class RustPushService extends GetxService {
 
       isSyncing.value = "Downloaded $totalMessages messages";
       
-      ss.prefs.setString("messageSyncToken", base64Encode(token2));
+      await ss.prefs.setString("messageSyncToken", base64Encode(token2));
     }
 
     isSyncing.value = "Uploading chats...";
@@ -2584,6 +2656,7 @@ class RustPushService extends GetxService {
     List<(String, String)> uploadPhotos = [];
     var totalSavedChats = 0;
     for (var chat in useChats) {
+      if (chat.isLocalSms) continue;
       var item = await chat.toCloud();
 
       if (chat.photoAttachmentGuid != null) {
@@ -2655,7 +2728,7 @@ class RustPushService extends GetxService {
       isSyncing.value = "Uploaded $localUpload messages";
     }
 
-    ss.prefs.setInt("lastSynced", DateTime.now().millisecondsSinceEpoch);
+    await ss.prefs.setInt("lastSynced", DateTime.now().millisecondsSinceEpoch);
     Logger.info("Syncing completed");
     Logger.info("Sync stats: $localUnchanged $localChanged $localSet $remoteSaved $localUpload $totalMessages $remoteNew");
   }
@@ -4776,14 +4849,8 @@ class RustPushService extends GetxService {
     });
     if (!ls.isUiThread) return;
 
-    var syncing = ui.IsolateNameServer.lookupPortByName("bg_sync");
-    if (syncing != null) {
-      var port = ReceivePort();
-      port.listen((data) {
-        isSyncing.value = data;
-      });
-      syncing.send(port.sendPort);
-    }
+    final worker = ui.IsolateNameServer.lookupPortByName("bg_sync");
+    if (worker != null) _listenForCloudSyncUpdates(worker);
   }
 
   // uniquely identify the backend service that is running
