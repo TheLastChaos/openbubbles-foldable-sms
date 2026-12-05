@@ -22,6 +22,22 @@ your local Android debug keystore across builds.
 D8E7FC7F7A56D93634B7FE827AE7F2A8BE3A39DD29D4A200A81CB7D959C110DA
 ```
 
+## Get the OpenBubbles build input
+
+The tested XAPK is OpenBubbles **1.15.0**, version code **20002229**, for
+**arm64-v8a**. Choose the May 6, 2026 entry from the third-party mirror.
+[APKPure version archive](https://apkpure.net/openbubbles/com.openbubbles.messaging/versions)
+
+The full XAPK used for verification has this SHA-256:
+
+```text
+9E2337F1BF0CA5545E1B744A2B5A439A47D383B18E1860C1224222F757FBE4BD
+```
+
+Pass the downloaded XAPK to the build helper as shown below. The helper
+extracts the ARM64 library and verifies its SHA-256 against the separate
+library checksum in Prerequisites.
+
 ## Clone and build
 
 ```powershell
