@@ -1,6 +1,7 @@
 package com.bluebubbles.messaging.services.sms
 
 import android.app.role.RoleManager
+import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.os.Build
@@ -8,6 +9,14 @@ import android.provider.Telephony
 import androidx.activity.result.contract.ActivityResultContracts
 import com.bluebubbles.messaging.MainActivity
 import io.flutter.plugin.common.MethodChannel
+
+internal fun Context.isDefaultSmsApp(): Boolean {
+    return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+        getSystemService(RoleManager::class.java)?.isRoleHeld(RoleManager.ROLE_SMS) == true
+    } else {
+        Telephony.Sms.getDefaultSmsPackage(this) == packageName
+    }
+}
 
 class SmsRoleController(private val activity: MainActivity) {
     private var pending: MethodChannel.Result? = null
@@ -18,17 +27,14 @@ class SmsRoleController(private val activity: MainActivity) {
     }
 
     fun status(): String {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-            val roles = activity.getSystemService(RoleManager::class.java)
-            return when {
-                roles == null || !roles.isRoleAvailable(RoleManager.ROLE_SMS) -> "unavailable"
-                roles.isRoleHeld(RoleManager.ROLE_SMS) -> "held"
-                else -> "available"
-            }
+        val available = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            activity.getSystemService(RoleManager::class.java)?.isRoleAvailable(RoleManager.ROLE_SMS) == true
+        } else {
+            activity.packageManager.hasSystemFeature(PackageManager.FEATURE_TELEPHONY)
         }
         return when {
-            !activity.packageManager.hasSystemFeature(PackageManager.FEATURE_TELEPHONY) -> "unavailable"
-            Telephony.Sms.getDefaultSmsPackage(activity) == activity.packageName -> "held"
+            !available -> "unavailable"
+            activity.isDefaultSmsApp() -> "held"
             else -> "available"
         }
     }

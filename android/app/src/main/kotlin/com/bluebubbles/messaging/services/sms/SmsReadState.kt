@@ -24,7 +24,7 @@ object SmsReadState {
     }
 
     private fun markThrough(context: Context, throughId: Long): Boolean {
-        if (Sms.getDefaultSmsPackage(context) != context.packageName) return false
+        if (!context.isDefaultSmsApp()) return false
         val resolver = context.contentResolver
         val row = ContentUris.withAppendedId(Sms.CONTENT_URI, throughId)
         val threadId = resolver.query(row, arrayOf(Sms.THREAD_ID), null, null, null)?.use {

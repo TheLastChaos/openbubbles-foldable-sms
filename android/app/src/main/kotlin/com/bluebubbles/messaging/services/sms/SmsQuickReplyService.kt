@@ -4,7 +4,6 @@ import android.app.Activity
 import android.app.Service
 import android.content.Intent
 import android.os.IBinder
-import android.provider.Telephony
 import android.telephony.PhoneNumberUtils
 import com.bluebubbles.telephony_plus.send.SendSms
 import io.flutter.plugin.common.MethodCall
@@ -21,7 +20,7 @@ class SmsQuickReplyService : Service() {
         val address = intent?.data?.takeIf { it.fragment == null }?.schemeSpecificPart?.trim()
         val body = intent?.getCharSequenceExtra(Intent.EXTRA_TEXT)?.toString() ?: intent?.getStringExtra("sms_body")
         if (intent?.action != "android.intent.action.RESPOND_VIA_MESSAGE" ||
-            Telephony.Sms.getDefaultSmsPackage(this) != packageName ||
+            !isDefaultSmsApp() ||
             intent.data?.scheme !in setOf("sms", "smsto") ||
             address == null || !address.matches(Regex("[+0-9 ().-]+")) || body.isNullOrBlank() ||
             intent.hasExtra(Intent.EXTRA_SUBJECT) || intent.hasExtra("subject") ||

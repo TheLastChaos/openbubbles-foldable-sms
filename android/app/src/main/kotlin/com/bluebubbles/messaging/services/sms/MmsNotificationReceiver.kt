@@ -15,11 +15,11 @@ class MmsNotificationReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent) {
         if (intent.action != Telephony.Sms.Intents.WAP_PUSH_DELIVER_ACTION ||
             intent.type != "application/vnd.wap.mms-message") return
-        receiveAsDefault(context) { app ->
-            val bytes = intent.getByteArrayExtra("data") ?: return@receiveAsDefault
-            val notification = PduParser(bytes).parse() as? NotificationInd ?: return@receiveAsDefault
-            val location = notification.contentLocation ?: return@receiveAsDefault
-            if (location.isEmpty()) return@receiveAsDefault
+        receiveCarrierDelivery(context, "Incoming MMS notification") delivery@ { app ->
+            val bytes = intent.getByteArrayExtra("data") ?: return@delivery
+            val notification = PduParser(bytes).parse() as? NotificationInd ?: return@delivery
+            val location = notification.contentLocation ?: return@delivery
+            if (location.isEmpty()) return@delivery
             val subscription = intent.subscriptionId()
             val transactionId = notification.transactionId
             if (location.last() == '='.code.toByte() && transactionId != null && transactionId.isNotEmpty()) {
@@ -38,7 +38,7 @@ class MmsNotificationReceiver : BroadcastReceiver() {
             if (existingId == null) {
                 val uri = PduPersister.getPduPersister(app).persist(
                     notification, Telephony.Mms.Inbox.CONTENT_URI, true, false, null, subscription,
-                ) ?: return@receiveAsDefault
+                ) ?: return@delivery
                 CarrierNotifications.pendingMms(app, ContentUris.parseId(uri))
             }
         }

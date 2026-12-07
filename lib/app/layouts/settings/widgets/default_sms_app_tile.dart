@@ -6,6 +6,8 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:permission_handler/permission_handler.dart';
 
+typedef _SmsAppStatus = ({String? role, bool alertsBlocked});
+
 class DefaultSmsAppTile extends StatefulWidget {
   const DefaultSmsAppTile({super.key});
 
@@ -15,21 +17,41 @@ class DefaultSmsAppTile extends StatefulWidget {
 
 class _DefaultSmsAppTileState extends State<DefaultSmsAppTile> {
   static const _channel = MethodChannel('com.bluebubbles.messaging/sms_role');
-  late Future<String?> _status;
+  late Future<_SmsAppStatus> _status;
   late final AppLifecycleListener _lifecycle;
   bool _requesting = false;
 
   @override
   void initState() {
     super.initState();
-    _status = _channel.invokeMethod<String>('status');
+    _status = _readStatus();
     _lifecycle = AppLifecycleListener(onResume: () {
       if (!_requesting) _refresh();
     });
   }
 
+  Future<_SmsAppStatus> _readStatus() async {
+    final role = await _channel.invokeMethod<String>('status');
+    final alertsBlocked = role == 'held' &&
+        (await _channel.invokeMethod<bool>('notificationsBlocked') == true);
+    return (role: role, alertsBlocked: alertsBlocked);
+  }
+
+  Future<void> _openNotificationSettings() async {
+    try {
+      await _channel.invokeMethod<void>('openNotificationSettings');
+    } on PlatformException {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
+          content: Text('Open Android Settings → Apps → OpenBubbles → Notifications.'),
+        ));
+      }
+    }
+    if (mounted) _refresh();
+  }
+
   void _refresh() {
-    final status = _channel.invokeMethod<String>('status');
+    final status = _readStatus();
     setState(() {
       _status = status;
     });
@@ -92,21 +114,25 @@ class _DefaultSmsAppTileState extends State<DefaultSmsAppTile> {
 
   @override
   Widget build(BuildContext context) {
-    return FutureBuilder<String?>(
+    return FutureBuilder<_SmsAppStatus>(
       future: _status,
       builder: (context, snapshot) {
-        final held = snapshot.data == 'held';
-        final available = snapshot.data == 'available';
+        final role = snapshot.data?.role;
+        final held = role == 'held';
+        final available = role == 'available';
+        final alertsBlocked = snapshot.data?.alertsBlocked == true;
         final checking = snapshot.connectionState != ConnectionState.done;
-        final subtitle = switch (snapshot.data) {
+        final subtitle = switch (role) {
+          'held' when alertsBlocked => 'OpenBubbles is your default. SMS notifications are off. Tap to open notification settings.',
           'held' => 'OpenBubbles is your default. Change it in Android’s default app settings.',
           'available' => 'Use OpenBubbles for SMS shortcuts and incoming texts',
           'unavailable' => 'Unavailable on this device',
           _ when checking => 'Checking Android’s default SMS app…',
           _ => 'Couldn’t check the default SMS app. Tap to retry.',
         };
-        final action = switch (snapshot.data) {
+        final action = switch (role) {
           'available' => _request,
+          'held' when alertsBlocked => _openNotificationSettings,
           'held' || 'unavailable' => null,
           _ => _refresh,
         };
@@ -118,7 +144,7 @@ class _DefaultSmsAppTileState extends State<DefaultSmsAppTile> {
             materialIcon: Icons.sms_outlined,
             containerColor: Colors.green,
           ),
-          trailing: held ? const Icon(Icons.check) : (available ? const NextButton() : null),
+          trailing: available || alertsBlocked ? const NextButton() : (held ? const Icon(Icons.check) : null),
           onTap: _requesting || checking ? null : action,
         );
       },

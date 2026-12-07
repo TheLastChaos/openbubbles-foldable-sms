@@ -4,21 +4,19 @@ import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
 import android.provider.Telephony
-import android.telephony.SmsMessage
-import android.util.Log
 import com.bluebubbles.messaging.services.rustpush.SMSAuthGateway
 
 
 class SMSReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent) {
-        val extractMessages = Telephony.Sms.Intents.getMessagesFromIntent(intent)
-
-        var totalBody = ""
-        for (message in extractMessages) {
-            Log.i("PDU_RCVRsms", message.messageBody)
-            if (message.messageBody.startsWith("~")) continue; // google fi being stupid
-            totalBody += message.messageBody
+        if (intent.action != Telephony.Sms.Intents.SMS_RECEIVED_ACTION) return
+        val messages = Telephony.Sms.Intents.getMessagesFromIntent(intent) ?: return
+        val body = buildString {
+            for (message in messages) {
+                val part = message?.messageBody ?: continue
+                if (!part.startsWith("~")) append(part)
+            }
         }
-        SMSAuthGateway.processMessage(totalBody)
+        SMSAuthGateway.processMessage(body)
     }
 }

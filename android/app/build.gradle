@@ -109,6 +109,10 @@ android {
         }
     }
 
+    testOptions {
+        unitTests.includeAndroidResources = true
+    }
+
     buildFeatures {
         aidl true
         viewBinding true
@@ -148,6 +152,9 @@ configurations.all {
 }
 
 dependencies {
+    testImplementation 'junit:junit:4.13.2'
+    testImplementation 'org.robolectric:robolectric:4.16.1'
+
     // Store incoming MMS notifications for the default SMS role.
     implementation project(':android-smsmms')
 

@@ -35,6 +35,11 @@ foreach ($permission in 'SEND_SMS', 'RECEIVE_SMS', 'READ_SMS', 'RECEIVE_MMS') {
     }
 }
 
+$smsQuery = "/manifest/queries/intent/action[@android:name='android.provider.Telephony.SMS_DELIVER']"
+if (!$manifest.SelectSingleNode($smsQuery, $ns)) {
+    throw 'Missing SMS_DELIVER package visibility query.'
+}
+
 function Assert-RoleComponent {
     param([string]$Kind, [string]$Class, [string]$Action, [string]$Permission,
           [string[]]$Schemes = @(), [string[]]$Categories = @(), [string]$MimeType)

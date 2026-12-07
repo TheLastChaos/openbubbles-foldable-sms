@@ -15,6 +15,7 @@ import com.bluebubbles.messaging.services.extension.KeyboardViewFactory
 import com.bluebubbles.messaging.services.extension.LiveExtensionFactory
 import com.bluebubbles.messaging.services.extension.MessageViewHandle
 import com.bluebubbles.messaging.services.rustpush.APNService
+import com.bluebubbles.messaging.services.sms.CarrierNotifications
 import com.bluebubbles.messaging.services.sms.SmsRoleController
 import com.bluebubbles.messaging.services.system.CreateDocumentHandler
 import com.bluebubbles.messaging.services.system.EnableBTHandler
@@ -51,6 +52,11 @@ class MainActivity : FlutterFragmentActivity(), ComponentCallbacks2 {
                 when (call.method) {
                     "status" -> result.success(smsRole.status())
                     "request" -> smsRole.request(result)
+                    "notificationsBlocked" -> result.success(CarrierNotifications.blockedNotificationSettings(this) != null)
+                    "openNotificationSettings" -> {
+                        CarrierNotifications.openNotificationSettings(this)
+                        result.success(null)
+                    }
                     else -> result.notImplemented()
                 }
             }
