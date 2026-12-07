@@ -15,6 +15,7 @@ import com.bluebubbles.messaging.services.extension.KeyboardViewFactory
 import com.bluebubbles.messaging.services.extension.LiveExtensionFactory
 import com.bluebubbles.messaging.services.extension.MessageViewHandle
 import com.bluebubbles.messaging.services.rustpush.APNService
+import com.bluebubbles.messaging.services.sms.SmsRoleController
 import com.bluebubbles.messaging.services.system.CreateDocumentHandler
 import com.bluebubbles.messaging.services.system.EnableBTHandler
 import com.rmawatson.flutterisolate.FlutterIsolatePlugin
@@ -24,6 +25,9 @@ import io.flutter.plugin.common.MethodChannel
 import java.io.FileInputStream
 
 class MainActivity : FlutterFragmentActivity(), ComponentCallbacks2 {
+    private val smsRole = SmsRoleController(this)
+    private var smsRoleChannel: MethodChannel? = null
+
     companion object {
         var engine: FlutterEngine? = null
         var engine_ready = false
@@ -42,6 +46,15 @@ class MainActivity : FlutterFragmentActivity(), ComponentCallbacks2 {
         engine_ready = false
         engine = flutterEngine
         super.configureFlutterEngine(flutterEngine)
+        smsRoleChannel = MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "com.bluebubbles.messaging/sms_role").also {
+            it.setMethodCallHandler { call, result ->
+                when (call.method) {
+                    "status" -> result.success(smsRole.status())
+                    "request" -> smsRole.request(result)
+                    else -> result.notImplemented()
+                }
+            }
+        }
         MethodChannel(flutterEngine.dartExecutor.binaryMessenger, Constants.methodChannel).setMethodCallHandler { call, result ->
             if (call.method == "engine-done") {
                 Log.i("BBEngine", "Destroyed");
@@ -56,7 +69,14 @@ class MainActivity : FlutterFragmentActivity(), ComponentCallbacks2 {
         flutterEngine.platformViewsController.registry.registerViewFactory("extension-live", LiveExtensionFactory())
     }
 
+    override fun cleanUpFlutterEngine(flutterEngine: FlutterEngine) {
+        smsRoleChannel?.setMethodCallHandler(null)
+        smsRoleChannel = null
+        super.cleanUpFlutterEngine(flutterEngine)
+    }
+
     override fun onDestroy() {
+        smsRole.dispose()
         Log.d(Constants.logTag, "BlueBubbles MainActivity is being destroyed")
         engine = null
 

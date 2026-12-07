@@ -7,6 +7,7 @@ import 'package:bluebubbles/helpers/backend/startup_tasks.dart';
 import 'package:bluebubbles/helpers/helpers.dart';
 import 'package:bluebubbles/database/models.dart';
 import 'package:bluebubbles/services/rustpush/rustpush_service.dart';
+import 'package:bluebubbles/services/local_sms_service.dart';
 import 'package:bluebubbles/services/services.dart';
 import 'package:bluebubbles/services/network/backend_service.dart';
 import 'package:bluebubbles/utils/logger/logger.dart';
@@ -282,7 +283,9 @@ class ChatsService extends GetxService {
           "tag": NotificationsService.NEW_MESSAGE_TAG
         }
       );
-      if (!c.isLocalSms) {
+      if (c.isLocalSms) {
+        unawaited(localSms.markRead(c.latestMessage));
+      } else {
         backend.markRead(c, ss.settings.enablePrivateAPI.value && ss.settings.privateMarkChatAsRead.value);
       }
     }

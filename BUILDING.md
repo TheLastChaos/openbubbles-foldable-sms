@@ -65,6 +65,14 @@ Successful builds print the SHA-256 and path of the APK.
 build/app/outputs/apk/alpha/debug/app-alpha-debug.apk
 ```
 
+To verify the default SMS app components in the packaged APK, run the following
+check with Android SDK Command-line Tools installed. It works offline and accepts
+`-Apk 'C:\path\to\release.apk'` to inspect a downloaded alpha.
+
+```powershell
+powershell -NoProfile -ExecutionPolicy Bypass -File .\tools\verify-sms-role.ps1
+```
+
 Gradle may download the Android packages and Maven dependencies required by
 the project during its first build. The helper creates an empty, ignored `.env`
 asset when needed and keeps existing `.env` files intact.

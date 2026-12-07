@@ -148,6 +148,9 @@ configurations.all {
 }
 
 dependencies {
+    // Store incoming MMS notifications for the default SMS role.
+    implementation project(':android-smsmms')
+
     // Android native functions
     implementation "androidx.core:core-ktx:1.13.1"
     implementation "androidx.sharetarget:sharetarget:1.2.0"

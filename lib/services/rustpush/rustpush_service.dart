@@ -4719,6 +4719,7 @@ class RustPushService extends GetxService {
   bool subscribing = false;
 
   void handleAppLink(Uri link) async {
+    if (link.isScheme('sms') || link.isScheme('smsto')) return;
     var text = link.toString();
     Logger.info("Got uri stream $text");
     if ((text.startsWith("https://hw.openbubbles.app/ticket/") || text.startsWith("https://hw.openbubbles.app/waitlist/")) && ss.settings.finishedSetup.value) {

@@ -7,6 +7,7 @@ import 'package:bluebubbles/app/layouts/settings/pages/scheduling/message_remind
 import 'package:bluebubbles/app/layouts/settings/pages/server/backup_restore_panel.dart';
 import 'package:bluebubbles/app/layouts/settings/pages/system/device_panel.dart';
 import 'package:bluebubbles/app/layouts/settings/widgets/content/next_button.dart';
+import 'package:bluebubbles/app/layouts/settings/widgets/default_sms_app_tile.dart';
 import 'package:bluebubbles/main.dart';
 import 'package:bluebubbles/utils/logger/logger.dart';
 import 'package:bluebubbles/src/rust/api/api.dart' as api;
@@ -447,6 +448,10 @@ class _SettingsPageState extends OptimizedState<SettingsPage> {
                               SettingsSection(
                                 backgroundColor: tileColor,
                                 children: [
+                                  if (!kIsWeb && Platform.isAndroid) ...[
+                                    const DefaultSmsAppTile(),
+                                    const SettingsDivider(),
+                                  ],
                                   SettingsTile(
                                     backgroundColor: tileColor,
                                     title: "Media Settings",

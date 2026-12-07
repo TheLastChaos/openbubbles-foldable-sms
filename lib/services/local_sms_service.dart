@@ -52,15 +52,20 @@ class LocalSmsService with WidgetsBindingObserver {
     return true;
   }
 
-  Future<Chat> startConversation(String address) async {
+  Future<Chat> startConversation(String address, {bool allowExistingSender = false}) async {
     if (!await ensureAccess()) {
       throw StateError('Allow SMS permission to send messages and read SMS history.');
     }
     final normalized = (await _telephony.normalizeSmsAddress(address)).trim();
-    if (!_phoneNumber.hasMatch(normalized)) {
-      throw ArgumentError('SMS requires one phone number.');
+    Chat? chat;
+    if (_phoneNumber.hasMatch(normalized)) {
+      chat = _chatForAddress(normalized);
+    } else if (allowExistingSender) {
+      // Notifications from alphanumeric senders open their read-only history.
+      await _refresh();
+      chat = Chat.findOne(guid: _guidForAddress(normalized));
     }
-    final chat = _chatForAddress(normalized);
+    if (chat == null) throw ArgumentError('SMS requires one phone number.');
     if (chat.dateDeleted != null) {
       chat.dateDeleted = null;
       chat.save(updateDateDeleted: true);
@@ -89,6 +94,22 @@ class LocalSmsService with WidgetsBindingObserver {
     }
     await _refresh();
   }
+
+  Future<void> markRead(Message through) async {
+    const prefix = 'local-sms-message:';
+    final guid = through.guid;
+    if (!available || guid == null || !guid.startsWith(prefix)) return;
+    final id = int.tryParse(guid.substring(prefix.length));
+    if (id == null) return;
+    try {
+      await mcs.invokeMethod('mark-local-sms-read', {'id': id});
+    } catch (error, stack) {
+      Logger.warn('Could not mark SMS history as read', error: error, trace: stack);
+    }
+  }
+
+  bool _isVisible(Chat chat) =>
+      WidgetsBinding.instance.lifecycleState == AppLifecycleState.resumed && cm.isChatActive(chat.guid);
 
   Future<void> _refresh({bool full = false}) {
     _sync = _sync.then((_) async {
@@ -122,8 +143,10 @@ class LocalSmsService with WidgetsBindingObserver {
     return _sync;
   }
 
+  String _guidForAddress(String address) => '${Chat.localSmsGuidPrefix}${Uri.encodeComponent(address)}';
+
   Chat _chatForAddress(String address) {
-    final guid = '${Chat.localSmsGuidPrefix}${Uri.encodeComponent(address)}';
+    final guid = _guidForAddress(address);
     return Chat.findOne(guid: guid) ??
         Chat(
           guid: guid,
@@ -205,7 +228,8 @@ class LocalSmsService with WidgetsBindingObserver {
           }
           Database.messages.putMany(entry.value);
           if (isNewest) {
-            chat.hasUnreadMessage = unreadByAddress[entry.key]! && !cm.isChatActive(chat.guid);
+            chat.latestMessage = newest;
+            chat.hasUnreadMessage = unreadByAddress[entry.key]! && !_isVisible(chat);
             chat.dateDeleted = null;
           }
           chat.save(updateHasUnreadMessage: isNewest, updateDateDeleted: isNewest);
@@ -216,6 +240,7 @@ class LocalSmsService with WidgetsBindingObserver {
 
       for (final chat in changed) {
         await _showChat(chat);
+        if (_isVisible(chat)) await markRead(chat.latestMessage);
       }
     }
   }

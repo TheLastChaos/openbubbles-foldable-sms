@@ -1,5 +1,6 @@
 import 'dart:async';
 
+import 'package:bluebubbles/app/layouts/chat_creator/message_link_composer.dart';
 import 'package:bluebubbles/app/layouts/facetime/facetime.dart';
 import 'package:bluebubbles/app/layouts/findmy/findmy_page.dart';
 import 'package:bluebubbles/app/layouts/settings/pages/misc/shared_streams_panel.dart';
@@ -8,8 +9,11 @@ import 'package:bluebubbles/app/layouts/settings/pages/profile/profile_panel.dar
 import 'package:bluebubbles/app/layouts/settings/pages/scheduling/scheduled_messages_panel.dart';
 import 'package:bluebubbles/app/layouts/settings/pages/server/server_management_panel.dart';
 import 'package:bluebubbles/app/wrappers/theme_switcher.dart';
+import 'package:bluebubbles/app/wrappers/titlebar_wrapper.dart';
 import 'package:bluebubbles/helpers/backend/startup_tasks.dart';
 import 'package:bluebubbles/helpers/ui/facetime_helpers.dart';
+import 'package:bluebubbles/services/backend/java_dart_interop/sms_compose_request.dart';
+import 'package:bluebubbles/services/local_sms_service.dart';
 import 'package:bluebubbles/services/rustpush/rustpush_service.dart';
 
 import 'package:bluebubbles/utils/logger/logger.dart';
@@ -31,6 +35,7 @@ IntentsService intents = Get.isRegistered<IntentsService>() ? Get.find<IntentsSe
 
 class IntentsService extends GetxService {
   late final StreamSubscription sub;
+  int _messageIntent = 0;
 
   Future<void> init() async {
     if (kIsWeb || kIsDesktop) return;
@@ -83,6 +88,13 @@ class IntentsService extends GetxService {
             },
           ),
         );
+        return;
+      case "android.intent.action.VIEW" when const {'sms', 'smsto'}.contains(Uri.tryParse(intent.data ?? '')?.scheme):
+      case "android.intent.action.SENDTO":
+        await _openMessageIntent(intent);
+        return;
+      case "com.bluebubbles.messaging.OPEN_LOCAL_SMS":
+        await _openMessageIntent(intent, carrierOnly: true);
         return;
       case "android.intent.action.SEND":
       case "android.intent.action.SEND_MULTIPLE":
@@ -141,6 +153,44 @@ class IntentsService extends GetxService {
     }
   }
 
+  Future<void> _openMessageIntent(Intent intent, {bool carrierOnly = false}) async {
+    final request = ++_messageIntent;
+    bool isCurrent() => request == _messageIntent;
+    await StartupTasks.waitForUI();
+    if (!isCurrent()) return;
+    if (!ss.settings.finishedSetup.value) {
+      showSnackbar('Messages', 'Finish OpenBubbles setup to open a conversation.');
+      return;
+    }
+    try {
+      final draft = SmsComposeRequest.parse(intent.data, extras: intent.extra);
+      if (carrierOnly && draft.address.isNotEmpty) {
+        final chat = await localSms.startConversation(draft.address, allowExistingSender: true);
+        if (isCurrent()) await openChat(chat.guid, text: draft.body, isCurrent: isCurrent);
+        return;
+      }
+      final composer = draft.address.isEmpty
+          ? ChatCreator(initialText: draft.body, initialSms: carrierOnly)
+          : MessageLinkComposer(draft: draft, isCurrent: isCurrent);
+      await ns.pushAndRemoveUntil(
+        Get.context!, composer, (route) => route.isFirst,
+        customRoute: PageRouteBuilder(
+          pageBuilder: (_, __, ___) => TitleBarWrapper(child: composer),
+          transitionDuration: Duration.zero,
+        ),
+      );
+    } on FormatException catch (error) {
+      if (isCurrent()) showSnackbar('Messages', error.message);
+    } on StateError catch (error) {
+      if (isCurrent()) showSnackbar('Messages', error.message);
+    } on ArgumentError {
+      if (isCurrent()) showSnackbar('Messages', 'Choose one phone number to start a conversation.');
+    } catch (error, stack) {
+      Logger.warn('Unable to open a conversation from Android', error: error, trace: stack);
+      if (isCurrent()) showSnackbar('Messages', 'Unable to open this conversation.');
+    }
+  }
+
   Future<void> answerFaceTime(String callUuid) async {
     if (Get.context != null) {
       showDialog(
@@ -186,7 +236,7 @@ class IntentsService extends GetxService {
     }
   }
 
-  Future<void> openChat(String? guid, {String? text, List<PlatformFile> attachments = const []}) async {
+  Future<void> openChat(String? guid, {String? text, List<PlatformFile> attachments = const [], bool Function()? isCurrent}) async {
     Logger.info("Handling open chat intent with guid: $guid", tag: "IntentsService");
 
     if (guid == null) {
@@ -226,7 +276,7 @@ class IntentsService extends GetxService {
     } else if (guid == "-55") {
       Logger.debug("Opening passwords panel...", tag: "IntentsService");
       ns.pushLeft(Get.context!, const PasswordsPanel());
-    } else if (guid.contains("scheduled")) {
+    } else if (!guid.startsWith(Chat.localSmsGuidPrefix) && guid.contains("scheduled")) {
       Logger.debug("Opening scheduled messages panel...", tag: "IntentsService");
       Navigator.of(Get.context!).push(
         ThemeSwitcher.buildPageRoute(
@@ -236,7 +286,7 @@ class IntentsService extends GetxService {
         ),
       );
     } else {
-      Logger.debug("Opening existing chat (Attachments: ${attachments.length}; Text: ${text?.shorten(10) ?? 'N/A'})", tag: "IntentsService");
+      Logger.debug("Opening existing chat (attachments: ${attachments.length})", tag: "IntentsService");
       final chat = Chat.findOne(guid: guid);
       if (chat == null) {
         Logger.debug("Chat not found with guid: $guid", tag: "IntentsService");
@@ -247,12 +297,18 @@ class IntentsService extends GetxService {
       Logger.debug("Chat is active: $chatIsOpen", tag: "IntentsService");
 
       setPickedAttachments() {
+        if (isCurrent?.call() == false) return;
         if (attachments.isNotEmpty) {
           cvc(chat).pickedAttachments.value = attachments;
         }
 
         if (text != null && text.isNotEmpty) {
-          cvc(chat).textController.text = text;
+          final controller = cvc(chat).textController;
+          if (chat.isLocalSms && controller.text.isNotEmpty && controller.text != text) {
+            controller.text = '${controller.text}\n$text';
+          } else {
+            controller.text = text;
+          }
         }
       }
 
@@ -260,6 +316,7 @@ class IntentsService extends GetxService {
         Logger.debug("Navigating to conversation view...", tag: "IntentsService");
         await StartupTasks.waitForUI();
         await Future.delayed(const Duration(seconds: 1));
+        if (isCurrent?.call() == false) return;
         await ns.pushAndRemoveUntil(
           Get.context!,
           ConversationView(

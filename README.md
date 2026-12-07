@@ -1,8 +1,10 @@
 # OpenBubbles Foldable SMS
 
-**[Download the ARM64 alpha APK](https://github.com/TheLastChaos/openbubbles-foldable-sms/releases/download/alpha-20261205/app-alpha-debug-arm64-20261205-035031.apk)**
+**[Download the ARM64 alpha APK](https://github.com/TheLastChaos/openbubbles-foldable-sms/releases/download/alpha-20261207/app-alpha-debug-arm64-20261207.apk)**
 
 An unofficial Android fork of [OpenBubbles](https://github.com/OpenBubbles/openbubbles-app), based on the [foldable-layout fork](https://github.com/michaelmendoza42/openbubbles-app-foldable). It adds two-way, plain-text carrier SMS in the app, imports SMS history from Android’s shared message store, and keeps SMS and iMessage conversations in the same list as separate threads. Google Messages can remain the default SMS app.
+
+In builds with the default SMS option, open **Settings → Application Settings → Default SMS app** to open Android Contacts shortcuts and standard browser SMS links in OpenBubbles. For a phone number, OpenBubbles checks iMessage availability before choosing a conversation. Tapping an incoming SMS notification opens the carrier SMS thread. With RCS turned off, OpenBubbles can handle ordinary text messages on its own. You can switch back in Android’s default app settings.
 
 The alpha sends plain-text carrier SMS and supports iMessage attachments. MMS sending and RCS are unavailable.
 

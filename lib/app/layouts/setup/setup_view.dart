@@ -874,6 +874,7 @@ class _SetupViewState extends OptimizedState<SetupView> {
       var link = await _appLinks.getLatestLink();
 
       _appLinks.uriLinkStream.listen((uri) async {
+        if (uri.isScheme('sms') || uri.isScheme('smsto')) return;
         var text = uri.toString();
         Logger.info("Got uri stream $text");
         var ticketheader = "https://hw.openbubbles.app/ticket/";

@@ -10,6 +10,7 @@ import 'package:bluebubbles/src/rust/api/api.dart' as api;
 import 'package:bluebubbles/services/network/backend_service.dart';
 import 'package:bluebubbles/services/rustpush/rustpush_service.dart';
 import 'package:bluebubbles/database/models.dart';
+import 'package:bluebubbles/services/local_sms_service.dart';
 import 'package:bluebubbles/services/services.dart';
 import 'package:collection/collection.dart';
 import 'package:dio/dio.dart';
@@ -1250,6 +1251,9 @@ class Chat {
       notif.clearDesktopNotificationsForChat(guid);
     }
 
+    if (isLocalSms && !hasUnread && (force || hasUnreadMessage == true)) {
+      unawaited(localSms.markRead(dbLatestMessage));
+    }
     if (hasUnreadMessage == hasUnread && !force) return this;
     var changed = false;
     if (!cm.isChatActive(guid) || !hasUnread || force) {

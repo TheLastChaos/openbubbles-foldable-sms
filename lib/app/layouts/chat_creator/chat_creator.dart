@@ -45,9 +45,11 @@ class ChatCreator extends StatefulWidget {
     this.initialText = "",
     this.initialAttachments = const [],
     this.initialSelected = const [],
+    this.initialSms = false,
   });
 
   final String? initialText;
+  final bool initialSms;
   final List<PlatformFile> initialAttachments;
   final List<SelectedContact> initialSelected;
 
@@ -93,6 +95,12 @@ class ChatCreatorState extends OptimizedState<ChatCreator> {
   @override
   void initState() {
     super.initState();
+    if (widget.initialSms) {
+      _preferSms = true;
+      iMessage = false;
+      sms = true;
+      textController.supportsFormatting = false;
+    }
 
     // submit when they go to write a message
     messageNode.addListener(() {
@@ -355,7 +363,7 @@ class ChatCreatorState extends OptimizedState<ChatCreator> {
         } else {
           final query = Database.chats.query(Chat_.chatIdentifier.equals(slugify(address, delimiter: '')).and(Chat_.isRoutingStub.equals(false).or(Chat_.isRoutingStub.isNull()))).build();
           try {
-            existingChat = query.find().firstWhereOrNull(_matchesTransport);
+            existingChat = query.find().firstWhereOrNull((chat) => _matchesTransport(chat) && !chat.isGroup && chat.participants.length == 1);
           } finally {
             query.close();
           }
@@ -380,7 +388,11 @@ class ChatCreatorState extends OptimizedState<ChatCreator> {
             // match last digits
             final matchLengths = [15, 14, 13, 12, 11, 10, 9, 8, 7];
             final numeric = contact.address.numericOnly();
-            if (matchLengths.contains(numeric.length) && cleansePhoneNumber(participant.address).endsWith(numeric)) {
+            final participantNumber = cleansePhoneNumber(participant.address);
+            final bothInternational = contact.address.startsWith('+') && participant.address.startsWith('+');
+            if (matchLengths.contains(numeric.length) && (bothInternational
+                ? participant.address.numericOnly() == numeric
+                : participantNumber.endsWith(numeric))) {
               matches += 1;
               break;
             }

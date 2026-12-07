@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="local_sms_channel">Carrier messages</string>
+    <string name="local_sms_new">New SMS message</string>
+    <string name="local_mms_new">Multimedia message waiting</string>
+    <string name="local_mms_handoff">Choose an MMS-capable default SMS app to retrieve this message before it expires.</string>
+    <string name="local_sms_quick_reply_failed">SMS quick reply unconfirmed</string>
+    <string name="local_sms_review_draft">Open the conversation to review your text.</string>
+</resources>
