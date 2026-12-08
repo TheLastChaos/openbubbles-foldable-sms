@@ -59,6 +59,7 @@ class _SamsungFooterState extends CustomState<SamsungFooter, void, ConversationL
           if (([0, controller.selectedChats.length])
               .contains(controller.selectedChats.where((element) => element.isPinned!).length))
             IconButton(
+              tooltip: controller.selectedChats.first.isPinned == true ? 'Unpin' : 'Pin to top',
               onPressed: () {
                 for (Chat element in controller.selectedChats) {
                   element.togglePin(!element.isPinned!);

@@ -466,65 +466,26 @@ class _ChatListPanelState extends OptimizedState<ChatListPanel> {
                       ),
                   ],
                 ),
-                if (!kIsWeb && !kIsDesktop && !iOS)
+                if (!kIsWeb && !kIsDesktop) ...[
                   SettingsHeader(iosSubtitle: iosSubtitle, materialSubtitle: materialSubtitle, text: "Swipe Actions"),
-                if (!kIsWeb && !kIsDesktop && !iOS)
-                  SettingsSection(
-                    backgroundColor: tileColor,
-                    children: [
-                      Obx(() => SettingsSwitch(
-                            onChanged: (bool val) {
+                  Obx(() => SettingsSection(
+                        backgroundColor: tileColor,
+                        children: [
+                          SettingsSwitch(
+                            onChanged: (val) {
                               ss.settings.swipableConversationTiles.value = val;
                               saveSettings();
                             },
                             initialVal: ss.settings.swipableConversationTiles.value,
-                            title: "Swipe Actions for Conversation Tiles",
-                            subtitle: "Enables swipe actions for conversation tiles when using Material theme",
-                            backgroundColor: tileColor,
-                          )),
-                      Obx(() {
-                        if (ss.settings.swipableConversationTiles.value) {
-                          return Container(
-                            color: tileColor,
-                            child: Column(
-                              children: [
-                                SettingsOptions<MaterialSwipeAction>(
-                                  initial: ss.settings.materialRightAction.value,
-                                  onChanged: (val) {
-                                    if (val != null) {
-                                      ss.settings.materialRightAction.value = val;
-                                      saveSettings();
-                                    }
-                                  },
-                                  options: MaterialSwipeAction.values,
-                                  textProcessing: (val) =>
-                                      val.toString().split(".")[1].replaceAll("_", " ").capitalizeFirst!,
-                                  title: "Swipe Right Action",
-                                  secondaryColor: headerColor,
-                                ),
-                                SettingsOptions<MaterialSwipeAction>(
-                                  initial: ss.settings.materialLeftAction.value,
-                                  onChanged: (val) {
-                                    if (val != null) {
-                                      ss.settings.materialLeftAction.value = val;
-                                      saveSettings();
-                                    }
-                                  },
-                                  options: MaterialSwipeAction.values,
-                                  textProcessing: (val) =>
-                                      val.toString().split(".")[1].replaceAll("_", " ").capitalizeFirst!,
-                                  title: "Swipe Left Action",
-                                  secondaryColor: headerColor,
-                                ),
-                              ],
-                            ),
-                          );
-                        } else {
-                          return const SizedBox.shrink();
-                        }
-                      }),
-                    ],
-                  ),
+                            title: "Conversation swipes",
+                          ),
+                          if (ss.settings.swipableConversationTiles.value) ...[
+                            _swipeAction("Swipe right to left", ss.settings.materialLeftAction),
+                            _swipeAction("Swipe left to right", ss.settings.materialRightAction),
+                          ],
+                        ],
+                      )),
+                ],
                 SettingsHeader(iosSubtitle: iosSubtitle, materialSubtitle: materialSubtitle, text: "Misc"),
                 Obx(() => SettingsSection(
                   backgroundColor: tileColor,
@@ -563,6 +524,30 @@ class _ChatListPanelState extends OptimizedState<ChatListPanel> {
             ),
           ),
         ]);
+  }
+
+  Widget _swipeAction(String direction, Rx<MaterialSwipeAction> setting) {
+    return SettingsOptions<MaterialSwipeAction>(
+      title: direction,
+      initial: setting.value,
+      options: MaterialSwipeAction.values,
+      textProcessing: (action) => switch (action) {
+        MaterialSwipeAction.mark_read => "Read / unread",
+        MaterialSwipeAction.pin => "Pin / unpin",
+        MaterialSwipeAction.delete => "Delete",
+        MaterialSwipeAction.archive => "Archive / unarchive",
+        MaterialSwipeAction.alerts => "Mute / unmute",
+      },
+      capitalize: false,
+      useCupertino: false,
+      clampWidth: false,
+      secondaryColor: headerColor,
+      onChanged: (action) {
+        if (action == null) return;
+        setting.value = action;
+        saveSettings();
+      },
+    );
   }
 
   void saveSettings() {

@@ -363,6 +363,8 @@ class Chat {
   bool lockChatName;
   bool lockChatIcon;
   String? lastReadMessageGuid;
+  // Device-only swipe mark. The local badge stores the marked message’s unread state.
+  String? locallyMarkedMessageGuid;
   int? groupVersion;
 
   Uint8List? cloudData;
@@ -602,8 +604,11 @@ class Chat {
       if (!updateAttachmentGuid) {
         photoAttachmentGuid = existing?.photoAttachmentGuid ?? photoAttachmentGuid;
       }
-      if (!updateHasUnreadMessage) {
+      if (updateHasUnreadMessage) {
+        locallyMarkedMessageGuid = null;
+      } else {
         hasUnreadMessage = existing?.hasUnreadMessage ?? hasUnreadMessage;
+        locallyMarkedMessageGuid = existing?.locallyMarkedMessageGuid;
       }
       if (!updateAutoSendReadReceipts) {
         autoSendReadReceipts = existing?.autoSendReadReceipts;
@@ -1246,6 +1251,59 @@ class Chat {
     });
   }
 
+  /// Change the badge on this device for the newest incoming message. An
+  /// outgoing message can be newer, and the tile can hold an older Chat copy.
+  void toggleLastReceivedReadLocally() {
+    final chatId = id;
+    if (chatId == null) return;
+    final change = Database.runInTransaction(TxMode.write, () {
+      final stored = Database.chats.get(chatId);
+      if (stored == null || stored.dateDeleted != null) return null;
+      final query = (Database.messages.query(
+              Message_.dateDeleted.isNull().and(Message_.isFromMe.equals(false)).and(Message_.dateCreated.notNull()))
+            ..link(Message_.chat, Chat_.id.equals(chatId))
+            ..order(Message_.dateCreated, flags: Order.descending)
+            ..order(Message_.id, flags: Order.descending))
+          .build();
+      try {
+        final received = query.findFirst();
+        if (received == null) return null;
+        final read = stored.toggleLocalReadFor(received);
+        if (read == null) return null;
+        Database.chats.put(stored);
+        return (message: received, read: read);
+      } finally {
+        query.close();
+      }
+    });
+    if (change == null) return;
+    hasUnreadMessage = !change.read;
+    locallyMarkedMessageGuid = change.message.guid;
+    if (isLocalSms) {
+      unawaited(localSms.markMessageRead(change.message, read: change.read));
+    } else if (change.read) {
+      if (kIsDesktop) notif.clearDesktopNotificationsForChat(guid);
+      if (!ls.isBubble) _clearLocalMessageNotification();
+    }
+  }
+
+  void _clearLocalMessageNotification() {
+    mcs.invokeMethod("delete-notification", {"notification_id": id, "tag": NotificationsService.NEW_MESSAGE_TAG});
+  }
+
+  /// Returns the new read state of the incoming message, or null when it cannot be marked.
+  bool? toggleLocalReadFor(Message received) {
+    if (received.isFromMe != false || received.guid == null || received.dateDeleted != null) return null;
+    final read = hasUnreadMessage ?? false;
+    locallyMarkedMessageGuid = received.guid;
+    hasUnreadMessage = !read;
+    return read;
+  }
+
+  /// A later outgoing message does not replace the message the user marked.
+  bool keepsLocalReadMark(Iterable<Message> newMessages) =>
+      locallyMarkedMessageGuid != null && newMessages.every((m) => m.isFromMe == true);
+
   Chat toggleHasUnread(bool hasUnread, {bool force = false, bool newOnMessage = false, bool clearLocalNotifications = true, bool privateMark = true}) {
     if (kIsDesktop && !hasUnread) {
       notif.clearDesktopNotificationsForChat(guid);
@@ -1254,7 +1312,7 @@ class Chat {
     if (isLocalSms && !hasUnread && (force || hasUnreadMessage == true)) {
       unawaited(localSms.markRead(dbLatestMessage));
     }
-    if (hasUnreadMessage == hasUnread && !force) return this;
+    if (hasUnreadMessage == hasUnread && !force && locallyMarkedMessageGuid == null) return this;
     var changed = false;
     if (!cm.isChatActive(guid) || !hasUnread || force) {
       changed = Chat.findOne(guid: guid)!.hasUnreadMessage! != hasUnread || newOnMessage;
@@ -1268,13 +1326,7 @@ class Chat {
 
     try {
       if (clearLocalNotifications && !hasUnread && !ls.isBubble) {
-        mcs.invokeMethod(
-          "delete-notification",
-          {
-            "notification_id": id,
-            "tag": NotificationsService.NEW_MESSAGE_TAG
-          }
-        );
+        _clearLocalMessageNotification();
       }
       if (!isLocalSms && privateMark && changed) {
         if (!hasUnread) {
@@ -1348,7 +1400,8 @@ class Chat {
     save();
 
     // If the incoming message was newer than the "last" one, set the unread status accordingly
-    if (checkForMessageText && changeUnreadStatus && isNewer) {
+    if (checkForMessageText && changeUnreadStatus && isNewer &&
+        (cm.isChatActive(guid) || !keepsLocalReadMark([message]))) {
       // If the message is from me, mark it unread
       // If the message is not from the same chat as the current chat, mark unread
       if (message.isFromMe! || cm.isChatActive(guid)) {

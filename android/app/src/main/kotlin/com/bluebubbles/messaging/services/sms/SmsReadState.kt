@@ -8,7 +8,7 @@ import android.provider.Telephony.Sms
 import io.flutter.plugin.common.MethodChannel
 
 object SmsReadState {
-    fun markRead(context: Context, throughId: Long?, result: MethodChannel.Result) {
+    fun markRead(context: Context, throughId: Long?, result: MethodChannel.Result, messageRead: Boolean? = null) {
         val app = context.applicationContext
         if (throughId == null || throughId <= 0) {
             result.success(false)
@@ -16,14 +16,14 @@ object SmsReadState {
         }
         carrierStoreWorker.execute {
             try {
-                result.success(markThrough(app, throughId))
+                result.success(updateRead(app, throughId, messageRead))
             } catch (e: RuntimeException) {
                 result.error("sms_read_failed", e.javaClass.simpleName, null)
             }
         }
     }
 
-    private fun markThrough(context: Context, throughId: Long): Boolean {
+    private fun updateRead(context: Context, throughId: Long, messageRead: Boolean?): Boolean {
         if (!context.isDefaultSmsApp()) return false
         val resolver = context.contentResolver
         val row = ContentUris.withAppendedId(Sms.CONTENT_URI, throughId)
@@ -31,12 +31,17 @@ object SmsReadState {
             if (it.moveToFirst()) it.getLong(0) else null
         } ?: return false
         val values = ContentValues().apply {
-            put(Sms.READ, 1)
-            put(Sms.SEEN, 1)
+            put(Sms.READ, if (messageRead == false) 0 else 1)
+            if (messageRead != false) put(Sms.SEEN, 1)
         }
-        resolver.update(Sms.Inbox.CONTENT_URI, values,
-            "type = ? AND thread_id = ? AND _id <= ? AND (read = 0 OR seen = 0)",
-            arrayOf(Sms.MESSAGE_TYPE_INBOX.toString(), threadId.toString(), throughId.toString()))
+        if (messageRead == null) {
+            resolver.update(Sms.Inbox.CONTENT_URI, values,
+                "type = ? AND thread_id = ? AND _id <= ? AND (read = 0 OR seen = 0)",
+                arrayOf(Sms.MESSAGE_TYPE_INBOX.toString(), threadId.toString(), throughId.toString()))
+        } else {
+            val changed = resolver.update(row, values, "type = ?", arrayOf(Sms.MESSAGE_TYPE_INBOX.toString()))
+            if (changed == 0 || !messageRead) return changed > 0
+        }
         val allRead = resolver.query(Sms.Inbox.CONTENT_URI, arrayOf(Sms._ID),
             "thread_id = ? AND read = 0", arrayOf(threadId.toString()), null)?.use {
             !it.moveToFirst()

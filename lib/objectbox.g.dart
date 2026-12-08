@@ -117,7 +117,7 @@ final _entities = <obx_int.ModelEntity>[
   obx_int.ModelEntity(
       id: const obx_int.IdUid(3, 9017250848141753702),
       name: 'Chat',
-      lastPropertyId: const obx_int.IdUid(48, 6101265134976618931),
+      lastPropertyId: const obx_int.IdUid(49, 8228365566147621559),
       flags: 0,
       properties: <obx_int.ModelProperty>[
         obx_int.ModelProperty(
@@ -329,6 +329,11 @@ final _entities = <obx_int.ModelEntity>[
         obx_int.ModelProperty(
             id: const obx_int.IdUid(48, 6101265134976618931),
             name: 'cloudGuid',
+            type: 9,
+            flags: 0),
+        obx_int.ModelProperty(
+            id: const obx_int.IdUid(49, 8228365566147621559),
+            name: 'locallyMarkedMessageGuid',
             type: 9,
             flags: 0)
       ],
@@ -1235,7 +1240,11 @@ obx_int.ModelDefinition getObjectBoxModel() {
           final cloudGuidOffset = object.cloudGuid == null
               ? null
               : fbb.writeString(object.cloudGuid!);
-          fbb.startTable(49);
+          final locallyMarkedMessageGuidOffset =
+              object.locallyMarkedMessageGuid == null
+                  ? null
+                  : fbb.writeString(object.locallyMarkedMessageGuid!);
+          fbb.startTable(50);
           fbb.addInt64(0, object.id ?? 0);
           fbb.addOffset(2, guidOffset);
           fbb.addOffset(4, chatIdentifierOffset);
@@ -1279,6 +1288,7 @@ obx_int.ModelDefinition getObjectBoxModel() {
           fbb.addBool(45, object.ckSyncState);
           fbb.addOffset(46, photoAttachmentGuidOffset);
           fbb.addOffset(47, cloudGuidOffset);
+          fbb.addOffset(48, locallyMarkedMessageGuidOffset);
           fbb.finish(fbb.endTable());
           return object.id ?? 0;
         },
@@ -1420,7 +1430,10 @@ obx_int.ModelDefinition getObjectBoxModel() {
                 const fb.StringReader(asciiOptimization: true)
                     .vTableGetNullable(buffer, rootOffset, 96)
             ..cloudGuid = const fb.StringReader(asciiOptimization: true)
-                .vTableGetNullable(buffer, rootOffset, 98);
+                .vTableGetNullable(buffer, rootOffset, 98)
+            ..locallyMarkedMessageGuid =
+                const fb.StringReader(asciiOptimization: true)
+                    .vTableGetNullable(buffer, rootOffset, 100);
           obx_int.InternalToManyAccess.setRelInfo<Chat>(object.handles, store,
               obx_int.RelInfo<Chat>.toMany(1, object.id!));
           obx_int.InternalToManyAccess.setRelInfo<Chat>(
@@ -2367,6 +2380,10 @@ class Chat_ {
   /// See [Chat.cloudGuid].
   static final cloudGuid =
       obx.QueryStringProperty<Chat>(_entities[1].properties[41]);
+
+  /// See [Chat.locallyMarkedMessageGuid].
+  static final locallyMarkedMessageGuid =
+      obx.QueryStringProperty<Chat>(_entities[1].properties[42]);
 
   /// see [Chat.handles]
   static final handles =

@@ -276,6 +276,7 @@ class ChatsService extends GetxService {
     final _chats = Database.chats.query(Chat_.hasUnreadMessage.equals(true)).build().find();
     for (Chat c in _chats) {
       c.hasUnreadMessage = false;
+      c.locallyMarkedMessageGuid = null;
       mcs.invokeMethod(
         "delete-notification",
         {

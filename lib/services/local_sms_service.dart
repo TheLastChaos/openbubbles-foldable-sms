@@ -107,16 +107,20 @@ class LocalSmsService with WidgetsBindingObserver {
     await _refresh();
   }
 
-  Future<void> markRead(Message through) async {
+  Future<void> markRead(Message through) => _updateRead(through);
+
+  Future<void> markMessageRead(Message message, {required bool read}) => _updateRead(message, messageRead: read);
+
+  Future<void> _updateRead(Message message, {bool? messageRead}) async {
     const prefix = 'local-sms-message:';
-    final guid = through.guid;
+    final guid = message.guid;
     if (!available || guid == null || !guid.startsWith(prefix)) return;
     final id = int.tryParse(guid.substring(prefix.length));
     if (id == null) return;
     try {
-      await mcs.invokeMethod('mark-local-sms-read', {'id': id});
+      await mcs.invokeMethod('mark-local-sms-read', {'id': id, if (messageRead != null) 'read': messageRead});
     } catch (error, stack) {
-      Logger.warn('Could not mark SMS history as read', error: error, trace: stack);
+      Logger.warn('Could not update Android SMS read state', error: error, trace: stack);
     }
   }
 
@@ -239,12 +243,15 @@ class LocalSmsService with WidgetsBindingObserver {
             message.chat.target = chat;
           }
           Database.messages.putMany(entry.value);
+          final visible = _isVisible(chat);
+          final newerMessages = entry.value.where((m) => !m.dateCreated!.isBefore(previous.dateCreated!));
+          final updateUnread = isNewest && (visible || !chat.keepsLocalReadMark(newerMessages));
           if (isNewest) {
             chat.latestMessage = newest;
-            chat.hasUnreadMessage = unreadByAddress[entry.key]! && !_isVisible(chat);
+            if (updateUnread) chat.hasUnreadMessage = unreadByAddress[entry.key]! && !visible;
             chat.dateDeleted = null;
           }
-          chat.save(updateHasUnreadMessage: isNewest, updateDateDeleted: isNewest);
+          chat.save(updateHasUnreadMessage: updateUnread, updateDateDeleted: isNewest);
           changed.add(chat);
         }
         return changed;

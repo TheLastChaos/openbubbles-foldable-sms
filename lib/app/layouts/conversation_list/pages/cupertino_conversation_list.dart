@@ -7,8 +7,7 @@ import 'package:bluebubbles/database/database.dart';
 import 'package:bluebubbles/database/models.dart';
 import 'package:bluebubbles/helpers/helpers.dart';
 import 'package:bluebubbles/app/layouts/conversation_list/pages/conversation_list.dart';
-import 'package:bluebubbles/app/layouts/conversation_list/widgets/tile/conversation_tile.dart';
-import 'package:bluebubbles/app/layouts/conversation_list/widgets/tile/pinned_conversation_tile.dart';
+import 'package:bluebubbles/app/layouts/conversation_list/widgets/tile/list_item.dart';
 import 'package:bluebubbles/app/layouts/conversation_list/widgets/conversation_list_fab.dart';
 import 'package:bluebubbles/app/layouts/conversation_list/widgets/header/cupertino_header.dart';
 import 'package:bluebubbles/app/wrappers/stateful_boilerplate.dart';
@@ -173,9 +172,10 @@ class CupertinoConversationListState
                                         itemBuilder: (context, index) {
                                           final chat = _chats[index];
                                           return Center(
+                                            key: ValueKey(chat.guid),
                                             heightFactor: 1,
-                                            child: ConversationTile(
-                                              key: Key(chat.guid),
+                                            child: ListItem(
+                                              showDeleted: showDeleted,
                                               chat: chat,
                                               controller: controller,
                                               autofocus: index == 0,
@@ -223,7 +223,9 @@ class CupertinoConversationListState
                                                     ? maxOnPage
                                                     : _chats.length % maxOnPage,
                                                 (_index) {
-                                                  return PinnedConversationTile(
+                                                  return ListItem(
+                                                    pinnedCard: true,
+                                                    showDeleted: showDeleted,
                                                     key: Key(_chats[
                                                             index * maxOnPage +
                                                                 _index]
@@ -253,15 +255,11 @@ class CupertinoConversationListState
                                           child: SmoothPageIndicator(
                                             count: _pageCount,
                                             controller: _controller,
-                                            onDotClicked: kIsDesktop || kIsWeb
-                                                ? (page) =>
-                                                    _controller.animateToPage(
-                                                      page,
-                                                      curve: Curves.linear,
-                                                      duration: const Duration(
-                                                          milliseconds: 150),
-                                                    )
-                                                : null,
+                                            onDotClicked: (page) => _controller.animateToPage(
+                                              page,
+                                              curve: Curves.linear,
+                                              duration: const Duration(milliseconds: 150),
+                                            ),
                                             effect: ColorTransitionEffect(
                                               activeDotColor: context
                                                   .theme.colorScheme.primary,
@@ -329,10 +327,9 @@ class CupertinoConversationListState
                                         : chats.chats)
                                     .firstWhere(
                                         (e) => e.guid == _chats[index].guid);
-                                final child = ConversationTile(
-                                  key: Key(chat.guid.toString()),
+                                final child = ListItem(
                                   chat: chat,
-                                  deletedMode: showDeleted,
+                                  showDeleted: showDeleted,
                                   controller: controller,
                                   autofocus: index == 0,
                                 );
@@ -352,6 +349,7 @@ class CupertinoConversationListState
                                         : const SizedBox.shrink());
 
                                 return Column(
+                                  key: ValueKey(chat.guid),
                                   mainAxisSize: MainAxisSize.min,
                                   children: [
                                     child,
@@ -359,6 +357,7 @@ class CupertinoConversationListState
                                   ],
                                 );
                               },
+                              findChildIndexCallback: (key) => findChildIndexByKey(_chats, key, (chat) => chat.guid),
                               childCount: _chats.length,
                             ),
                           );

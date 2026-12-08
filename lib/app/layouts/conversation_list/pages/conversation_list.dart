@@ -37,7 +37,7 @@ class ConversationListController extends StatefulController {
   final ScrollController materialScrollController = ScrollController();
   final ScrollController samsungScrollController = ScrollController();
   final FocusNode newMessageFocusNode = FocusNode(skipTraversal: true);
-  final List<Chat> selectedChats = [];
+  final selectedChats = <Chat>[].obs;
   bool showMaterialFABText = true;
   double materialScrollStartPosition = 0;
 

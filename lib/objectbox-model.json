@@ -94,7 +94,7 @@
     },
     {
       "id": "3:9017250848141753702",
-      "lastPropertyId": "48:6101265134976618931",
+      "lastPropertyId": "49:8228365566147621559",
       "name": "Chat",
       "properties": [
         {
@@ -308,6 +308,11 @@
         {
           "id": "48:6101265134976618931",
           "name": "cloudGuid",
+          "type": 9
+        },
+        {
+          "id": "49:8228365566147621559",
+          "name": "locallyMarkedMessageGuid",
           "type": 9
         }
       ],

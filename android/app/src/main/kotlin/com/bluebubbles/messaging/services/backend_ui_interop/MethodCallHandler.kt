@@ -114,7 +114,9 @@ class MethodCallHandler {
             CreateIncomingFaceTimeNotification.tag -> CreateIncomingFaceTimeNotification().handleMethodCall(call, result, context)
             "can-read-local-sms" -> result.success(context.checkSelfPermission(Manifest.permission.READ_SMS) == PackageManager.PERMISSION_GRANTED)
             "can-send-local-sms" -> result.success(context.checkSelfPermission(Manifest.permission.SEND_SMS) == PackageManager.PERMISSION_GRANTED)
-            "mark-local-sms-read" -> SmsReadState.markRead(context, call.argument<Number>("id")?.toLong(), result)
+            "mark-local-sms-read" -> SmsReadState.markRead(
+                context, call.argument<Number>("id")?.toLong(), result, call.argument<Boolean>("read")
+            )
             DeleteNotificationHandler.tag -> DeleteNotificationHandler().handleMethodCall(call, result, context)
             StartForegroundServiceHandler.tag -> StartForegroundServiceHandler().handleMethodCall(call, result, context)
             StopForegroundServiceHandler.tag -> StopForegroundServiceHandler().handleMethodCall(call, result, context)

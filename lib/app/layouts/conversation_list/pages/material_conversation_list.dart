@@ -125,17 +125,12 @@ class _MaterialConversationListState extends OptimizedState<MaterialConversation
                       findChildIndexCallback: (key) => findChildIndexByKey(_chats, key, (item) => item.guid),
                       itemBuilder: (context, index) {
                         final chat = _chats[index];
-                        return Container(
+                        return ListItem(
                           key: ValueKey(chat.guid),
-                          child: ListItem(
-                            chat: chat,
-                            controller: controller,
-                            showDeleted: showDeleted,
-                            autofocus: index == 0,
-                            update: () {
-                              setState(() {});
-                            }
-                          )
+                          chat: chat,
+                          controller: controller,
+                          showDeleted: showDeleted,
+                          autofocus: index == 0,
                         );
                       },
                       itemCount: _chats.length,

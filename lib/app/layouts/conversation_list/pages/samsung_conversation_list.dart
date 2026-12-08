@@ -93,6 +93,8 @@ class _SamsungConversationListState extends OptimizedState<SamsungConversationLi
                 final _chats = showDeleted ? deletedChats : chats.chats
                     .archivedHelper(controller.showArchivedChats)
                     .unknownSendersHelper(controller.showUnknownSenders);
+                final pinned = _chats.bigPinHelper(true);
+                final unpinned = _chats.bigPinHelper(false);
 
                 return CustomScrollView(
                   physics: ThemeSwitcher.getScrollPhysics(),
@@ -128,7 +130,7 @@ class _SamsungConversationListState extends OptimizedState<SamsungConversationLi
                           ),
                         ),
                       ),
-                    if (_chats.bigPinHelper(true).isNotEmpty)
+                    if (pinned.isNotEmpty)
                       SliverPadding(
                         padding: const EdgeInsets.only(bottom: 15),
                         sliver: SliverDecoration(
@@ -137,17 +139,17 @@ class _SamsungConversationListState extends OptimizedState<SamsungConversationLi
                           sliver: SliverList(
                               delegate: SliverChildBuilderDelegate(
                             (context, index) {
-                              final chat = _chats.bigPinHelper(true)[index];
+                              final chat = pinned[index];
                               return ListItem(
-                                  chat: chat,
-                                  controller: controller,
-                                  showDeleted: showDeleted,
-                                  autofocus: index == 0,
-                                  update: () {
-                                    setState(() {});
-                                  });
+                                key: ValueKey(chat.guid),
+                                chat: chat,
+                                controller: controller,
+                                showDeleted: showDeleted,
+                                autofocus: index == 0,
+                              );
                             },
-                            childCount: _chats.bigPinHelper(true).length,
+                            findChildIndexCallback: (key) => findChildIndexByKey(pinned, key, (chat) => chat.guid),
+                            childCount: pinned.length,
                           )),
                         ),
                       ),
@@ -159,17 +161,17 @@ class _SamsungConversationListState extends OptimizedState<SamsungConversationLi
                         sliver: SliverList(
                           delegate: SliverChildBuilderDelegate(
                             (context, index) {
-                              final chat = _chats.bigPinHelper(false)[index];
+                              final chat = unpinned[index];
                               return ListItem(
-                                  chat: chat,
-                                  controller: controller,
-                                  showDeleted: showDeleted,
-                                  autofocus: _chats.bigPinHelper(true).isEmpty && index == 0,
-                                  update: () {
-                                    setState(() {});
-                                  });
+                                key: ValueKey(chat.guid),
+                                chat: chat,
+                                controller: controller,
+                                showDeleted: showDeleted,
+                                autofocus: pinned.isEmpty && index == 0,
+                              );
                             },
-                            childCount: _chats.bigPinHelper(false).length,
+                            findChildIndexCallback: (key) => findChildIndexByKey(unpinned, key, (chat) => chat.guid),
+                            childCount: unpinned.length,
                           ),
                         ),
                       ),

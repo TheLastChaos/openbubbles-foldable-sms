@@ -99,10 +99,9 @@ class ConversationTileController extends StatefulController {
                   Chat.unDelete(chat);
                   chat.restoreTranscript();
                   await chats.addChat(chat);
-                  chat.restoreTranscript();
-                  Navigator.of(context).pop();
+                  if (context.mounted) Navigator.of(context).pop();
 
-                  await backend.restoreChat(chat);
+                  if (!chat.isLocalSms) await backend.restoreChat(chat);
                 },
               ),
               TextButton(
@@ -133,7 +132,7 @@ class ConversationTileController extends StatefulController {
                   }
                   Navigator.of(context).pop();
 
-                  await backend.permanentlyDeleteChat(chat);
+                  if (!chat.isLocalSms) await backend.permanentlyDeleteChat(chat);
                 },
               ),
             ],

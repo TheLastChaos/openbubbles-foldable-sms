@@ -7,6 +7,7 @@ import 'package:bluebubbles/helpers/helpers.dart';
 import 'package:bluebubbles/main.dart';
 import 'package:bluebubbles/services/services.dart';
 import 'package:collection/collection.dart';
+import 'package:flutter/foundation.dart' show TargetPlatform, defaultTargetPlatform, kIsWeb;
 import 'package:flutter/material.dart';
 import 'package:flutter_acrylic/flutter_acrylic.dart';
 import 'package:flutter_displaymode/flutter_displaymode.dart';
@@ -52,7 +53,7 @@ class Settings {
   final RxBool swipeToCloseKeyboard = false.obs;
   final RxBool swipeToOpenKeyboard = false.obs;
   final RxBool openKeyboardOnSTB = false.obs;
-  final RxBool swipableConversationTiles = false.obs;
+  final RxBool swipableConversationTiles = _defaultConversationSwipes.obs;
   final RxBool showDeliveryTimestamps = false.obs;
   final RxBool filteredChatList = false.obs;
   final RxBool startVideosMuted = true.obs;
@@ -133,9 +134,13 @@ class Settings {
   final RxBool enableQuickTapback = false.obs;
   final RxString quickTapbackType = ReactionTypes.toList()[0].obs; // The 'love' reaction
 
-  // Slideable action settings
-  final Rx<MaterialSwipeAction> materialRightAction = MaterialSwipeAction.pin.obs;
-  final Rx<MaterialSwipeAction> materialLeftAction = MaterialSwipeAction.archive.obs;
+  static bool get _defaultConversationSwipes =>
+      !kIsWeb && (defaultTargetPlatform == TargetPlatform.android || defaultTargetPlatform == TargetPlatform.iOS);
+  static const _defaultRightSwipe = MaterialSwipeAction.delete;
+  static const _defaultLeftSwipe = MaterialSwipeAction.mark_read;
+
+  final Rx<MaterialSwipeAction> materialRightAction = _defaultRightSwipe.obs;
+  final Rx<MaterialSwipeAction> materialLeftAction = _defaultLeftSwipe.obs;
 
   // Security settings
   final RxBool shouldSecure = RxBool(false);
@@ -288,6 +293,24 @@ class Settings {
     return this;
   }
 
+  void _restoreConversationSwipes(Map<String, dynamic> map) {
+    MaterialSwipeAction? actionFor(Object? index) =>
+        index is int && index >= 0 && index < MaterialSwipeAction.values.length ? MaterialSwipeAction.values[index] : null;
+
+    final enabled = map['swipableConversationTiles'];
+    final right = actionFor(map['materialRightAction']);
+    final left = actionFor(map['materialLeftAction']);
+    // Older builds saved the disabled Material defaults even when the user never configured swipes.
+    final legacyDefaults = map['conversationSwipeDefaultsVersion'] == null &&
+        enabled != true &&
+        (right == null || right == MaterialSwipeAction.pin) &&
+        (left == null || left == MaterialSwipeAction.archive);
+
+    swipableConversationTiles.value = !legacyDefaults && enabled is bool ? enabled : _defaultConversationSwipes;
+    materialRightAction.value = legacyDefaults ? _defaultRightSwipe : right ?? _defaultRightSwipe;
+    materialLeftAction.value = legacyDefaults ? _defaultLeftSwipe : left ?? _defaultLeftSwipe;
+  }
+
   static Settings getSettings() {
     Set<String> keys = ss.prefs.getKeys();
 
@@ -334,6 +357,7 @@ class Settings {
       'swipeToCloseKeyboard': swipeToCloseKeyboard.value,
       'swipeToOpenKeyboard': swipeToOpenKeyboard.value,
       'openKeyboardOnSTB': openKeyboardOnSTB.value,
+      'conversationSwipeDefaultsVersion': 1,
       'swipableConversationTiles': swipableConversationTiles.value,
       'showDeliveryTimestamps': showDeliveryTimestamps.value,
       'filteredChatList': filteredChatList.value,
@@ -502,7 +526,7 @@ class Settings {
     ss.settings.swipeToCloseKeyboard.value = map['swipeToCloseKeyboard'] ?? false;
     ss.settings.swipeToOpenKeyboard.value = map['swipeToOpenKeyboard'] ?? false;
     ss.settings.openKeyboardOnSTB.value = map['openKeyboardOnSTB'] ?? false;
-    ss.settings.swipableConversationTiles.value = map['swipableConversationTiles'] ?? false;
+    ss.settings._restoreConversationSwipes(map);
     ss.settings.showDeliveryTimestamps.value = map['showDeliveryTimestamps'] ?? false;
     ss.settings.filteredChatList.value = map['filteredChatList'] ?? false;
     ss.settings.startVideosMuted.value = map['startVideosMuted'] ?? true;
@@ -568,12 +592,6 @@ class Settings {
     ss.settings.endpointUnifiedPush.value = map['endpointUnifiedPush'] ?? "";
     ss.settings.enableQuickTapback.value = map['enableQuickTapback'] ?? false;
     ss.settings.quickTapbackType.value = map['quickTapbackType'] ?? ReactionTypes.toList()[0];
-    ss.settings.materialRightAction.value = map['materialRightAction'] != null
-        ? MaterialSwipeAction.values[map['materialRightAction']]
-        : MaterialSwipeAction.pin;
-    ss.settings.materialLeftAction.value = map['materialLeftAction'] != null
-        ? MaterialSwipeAction.values[map['materialLeftAction']]
-        : MaterialSwipeAction.archive;
     ss.settings.shouldSecure.value = map['shouldSecure'] ?? false;
     ss.settings.securityLevel.value =
         map['securityLevel'] != null ? SecurityLevel.values[map['securityLevel']] : SecurityLevel.locked;
@@ -674,7 +692,7 @@ class Settings {
     s.swipeToCloseKeyboard.value = map['swipeToCloseKeyboard'] ?? false;
     s.swipeToOpenKeyboard.value = map['swipeToOpenKeyboard'] ?? false;
     s.openKeyboardOnSTB.value = map['openKeyboardOnSTB'] ?? false;
-    s.swipableConversationTiles.value = map['swipableConversationTiles'] ?? false;
+    s._restoreConversationSwipes(map);
     s.showDeliveryTimestamps.value = map['showDeliveryTimestamps'] ?? false;
     s.filteredChatList.value = map['filteredChatList'] ?? false;
     s.startVideosMuted.value = map['startVideosMuted'] ?? true;
@@ -745,12 +763,6 @@ class Settings {
     s.endpointUnifiedPush.value = map['endpointUnifiedPush'] ?? "";
     s.enableQuickTapback.value = map['enableQuickTapback'] ?? false;
     s.quickTapbackType.value = map['quickTapbackType'] ?? ReactionTypes.toList()[0];
-    s.materialRightAction.value = map['materialRightAction'] != null
-        ? MaterialSwipeAction.values[map['materialRightAction']]
-        : MaterialSwipeAction.pin;
-    s.materialLeftAction.value = map['materialLeftAction'] != null
-        ? MaterialSwipeAction.values[map['materialLeftAction']]
-        : MaterialSwipeAction.archive;
     s.shouldSecure.value = map['shouldSecure'] ?? false;
     s.securityLevel.value =
         map['securityLevel'] != null ? SecurityLevel.values[map['securityLevel']] : SecurityLevel.locked;
