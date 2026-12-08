@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:math';
 
 import 'package:bluebubbles/app/components/custom_text_editing_controllers.dart';
+import 'package:bluebubbles/app/layouts/chat_creator/recipient_transport.dart';
 import 'package:bluebubbles/app/layouts/chat_creator/widgets/chat_creator_tile.dart';
 import 'package:bluebubbles/app/layouts/conversation_view/pages/conversation_view.dart';
 import 'package:bluebubbles/app/layouts/conversation_view/widgets/text_field/conversation_text_field.dart';
@@ -28,10 +29,12 @@ import 'package:flutter_acrylic/window_effect.dart';
 import 'package:get/get.dart' hide Response;
 import 'package:slugify/slugify.dart';
 import 'package:tuple/tuple.dart';
+import 'package:telephony_plus/telephony_plus.dart' show TelephonyPlus;
 
 class SelectedContact {
   final String displayName;
   final String address;
+  String? normalizedAddress;
   late final RxnBool iMessage;
 
   SelectedContact({required this.displayName, required this.address, bool? isIMessage}) {
@@ -72,10 +75,18 @@ class ChatCreatorState extends OptimizedState<ChatCreator> {
   final Rxn<ConversationViewController> fakeController = Rxn(null);
   bool iMessage = true;
   bool sms = false;
-  bool _preferSms = false;
+  int _selectionRevision = 0;
+  bool get _singlePhone => selectedContacts.length == 1 && selectedContacts.single.address.isPhoneNumber;
+  RecipientTransport? get _transport =>
+      composerTransport(selectedContacts.map((c) => c.iMessage.value), singlePhone: _singlePhone);
+
+  bool _showSuggestion(Chat chat) => localSms.available && !widget.initialSms
+      ? !chat.isRoutingStub && (chat.isIMessage || chat.isLocalSms)
+      : _matchesTransport(chat);
   bool _sendingSms = false;
   bool _openingComposer = false;
-  int _recipientLookups = 0;
+  final _checkingRecipients = <SelectedContact>{};
+  int get _recipientLookups => _checkingRecipients.where(selectedContacts.contains).length;
 
   bool _matchesTransport(Chat chat) => iMessage
       ? chat.isIMessage
@@ -83,7 +94,6 @@ class ChatCreatorState extends OptimizedState<ChatCreator> {
           ? chat.isLocalSms
           : !chat.isIMessage;
   String? oldText;
-  ConversationViewController? oldController;
   Timer? _debounce;
   Completer<void>? createCompleter;
   int selectedSuggestionIndex = -1;
@@ -96,7 +106,6 @@ class ChatCreatorState extends OptimizedState<ChatCreator> {
   void initState() {
     super.initState();
     if (widget.initialSms) {
-      _preferSms = true;
       iMessage = false;
       sms = true;
       textController.supportsFormatting = false;
@@ -117,17 +126,13 @@ class ChatCreatorState extends OptimizedState<ChatCreator> {
           // If you type and then delete everything, show selected chat view
           if (addressController.text.isEmpty && selectedContacts.isNotEmpty) {
             await findExistingChat();
-            return Tuple2(contacts, existingChats);
+            return Tuple2(contacts, existingChats.where(_showSuggestion));
           }
 
           if (addressController.text != oldText) {
             oldText = addressController.text;
             // if user has typed stuff, remove the message view and show filtered results
-            if (addressController.text.isNotEmpty && fakeController.value != null) {
-              await cm.setAllInactive();
-              oldController = fakeController.value;
-              fakeController.value = null;
-            }
+            if (addressController.text.isNotEmpty) _leavePreview();
           }
           final query = addressController.text.toLowerCase();
           Logger.debug("here");
@@ -140,7 +145,7 @@ class ChatCreatorState extends OptimizedState<ChatCreator> {
           Logger.debug("contacts  $_contacts");
           final ids = _contacts.map((e) => e.id);
           final _chats = existingChats.where((e) =>
-              _matchesTransport(e) &&
+              _showSuggestion(e) &&
               ((e.title?.toLowerCase().contains(query) ?? false) ||
                   e.participants.firstWhereOrNull((e) =>
                           ids.contains(e.contact?.id) ||
@@ -150,6 +155,7 @@ class ChatCreatorState extends OptimizedState<ChatCreator> {
           return Tuple2(_contacts, _chats);
         }, Priority.animation);
         _debounce = null;
+        if (!mounted) return;
         setState(() {
           filteredContacts = List<Contact>.from(tuple.item1);
           filteredChats = List<Chat>.from(tuple.item2);
@@ -167,19 +173,20 @@ class ChatCreatorState extends OptimizedState<ChatCreator> {
     });
 
     updateObx(() {
-      if (widget.initialAttachments.isEmpty && !kIsWeb) {
+      if (!kIsWeb && (widget.initialAttachments.isEmpty || localSms.available)) {
         final query = (Database.contacts.query()..order(Contact_.displayName)).build();
         contacts = query.find().toSet().toList();
         filteredContacts = List<Contact>.from(contacts);
       }
       if (chats.loadedAllChats.isCompleted) {
         existingChats = chats.chats;
-        filteredChats = List<Chat>.from(existingChats.where(_matchesTransport));
+        filteredChats = List<Chat>.from(existingChats.where(_showSuggestion));
       } else {
         chats.loadedAllChats.future.then((_) {
+          if (!mounted) return;
           existingChats = chats.chats;
           setState(() {
-            filteredChats = List<Chat>.from(existingChats.where(_matchesTransport));
+            filteredChats = List<Chat>.from(existingChats.where(_showSuggestion));
           });
         });
       }
@@ -199,24 +206,46 @@ class ChatCreatorState extends OptimizedState<ChatCreator> {
     }
   }
 
-  Future<void> addSelected(SelectedContact c) async {
+  Future<void> addSelected(SelectedContact contact) => addSelectedList([contact]);
+
+  Future<void> addSelectedList(Iterable<SelectedContact> recipients) async {
     if (!mounted) return;
-    if (selectedContacts.any((contact) => contact.address == c.address)) return;
-    selectedContacts.add(c);
-    await _resolveRecipient(c);
-    if (!mounted || !selectedContacts.contains(c)) return;
+    final added = recipients.where((c) => !selectedContacts.any((e) => e.address == c.address)).toList();
+    if (added.isEmpty) return;
+    setState(() {
+      selectedContacts.addAll(added);
+      _selectionRevision++;
+    });
     addressController.clear();
-    await findExistingChat();
+    await Future.wait(added.map(_resolveRecipient));
+    if (mounted) await findExistingChat();
   }
 
   Future<void> _resolveRecipient(SelectedContact c) async {
-    if (!selectedContacts.contains(c) || c.iMessage.value != null) return;
-    if (localSms.available && _preferSms) {
-      c.iMessage.value = false;
-    } else {
-      setState(() => _recipientLookups++);
-      try {
-        c.iMessage.value = await backend.handleiMessageState(c.address);
+    if (!selectedContacts.contains(c) || c.iMessage.value != null || _checkingRecipients.contains(c)) return;
+    setState(() => _checkingRecipients.add(c));
+    try {
+      if (localSms.available) {
+        final address = c.address.isEmail ? c.address : await TelephonyPlus().normalizeSmsAddress(c.address);
+        if (!mounted || !selectedContacts.contains(c)) return;
+        c.normalizedAddress = address;
+        if (widget.initialSms) {
+          c.iMessage.value = false;
+          return;
+        }
+        final existing = findDirectIMessage(c.address, address);
+        final transport = await resolveRecipientTransport(address,
+            checkIMessage: backend.handleiMessageState, hasIMessageChat: existing != null);
+        if (!mounted || !selectedContacts.contains(c)) return;
+        c.iMessage.value = switch (transport) {
+          RecipientTransport.iMessage => true,
+          RecipientTransport.sms => false,
+          _ => null,
+        };
+      } else {
+        final available = await backend.handleiMessageState(c.address);
+        if (!mounted || !selectedContacts.contains(c)) return;
+        c.iMessage.value = available;
         if (mounted && selectedContacts.contains(c) && !c.iMessage.value! && !ss.settings.nonIMessageWarning.value) {
           await showDialog(
             context: Get.context!,
@@ -249,22 +278,24 @@ class ChatCreatorState extends OptimizedState<ChatCreator> {
             },
           );
         }
-      } catch (_) {
-        // Preserve the iMessage option if the lookup is temporarily unavailable.
-      } finally {
-        if (mounted) setState(() => _recipientLookups--);
       }
+    } catch (_) {
+      // Keep the draft and allow the unresolved recipient to be checked again.
+    } finally {
+      if (mounted) setState(() => _checkingRecipients.remove(c));
     }
   }
 
-  void addSelectedList(Iterable<SelectedContact> c) {
-    selectedContacts.addAll(c);
-    addressController.text = "";
-    findExistingChat();
+  Future<void> _retryRecipients() async {
+    await Future.wait(selectedContacts.where((c) => c.iMessage.value == null).map(_resolveRecipient));
+    if (mounted) await findExistingChat();
   }
 
   void removeSelected(SelectedContact c) {
-    selectedContacts.remove(c);
+    setState(() {
+      selectedContacts.remove(c);
+      _selectionRevision++;
+    });
     findExistingChat();
   }
 
@@ -297,12 +328,12 @@ class ChatCreatorState extends OptimizedState<ChatCreator> {
   Future<bool> _selectSuggestionAt(int index) async {
     if (index < 0) return false;
     if (index < filteredChats.length) {
-      addSelectedList(filteredChats[index].participants
+      await addSelectedList(filteredChats[index].participants
           .where((e) => selectedContacts.firstWhereOrNull((c) => c.address == e.address) == null)
           .map((e) => SelectedContact(
                 displayName: e.displayName,
                 address: e.address,
-                isIMessage: filteredChats[index].isIMessage,
+                isIMessage: localSms.available ? null : filteredChats[index].isIMessage,
               )));
       return true;
     }
@@ -332,30 +363,31 @@ class ChatCreatorState extends OptimizedState<ChatCreator> {
   }
 
   Future<Chat?> findExistingChat({bool checkDeleted = false, bool update = true}) async {
-    // no selected items, remove message view
-    if (selectedContacts.isEmpty) {
-      await cm.setAllInactive();
-      fakeController.value = null;
+    final revision = _selectionRevision;
+    final transport = localSms.available ? _transport : null;
+    if (selectedContacts.isEmpty || (localSms.available &&
+        (_recipientLookups > 0 || transport == RecipientTransport.ask || transport == RecipientTransport.unavailable))) {
+      _leavePreview();
       return null;
     }
-    if ((localSms.available && _preferSms) || selectedContacts.any((element) => element.iMessage.value == false)) {
-      setState(() {
-        iMessage = false;
-        textController.supportsFormatting = false;
-        sms = true;
-        filteredChats = List<Chat>.from(existingChats.where(_matchesTransport));
-      });
-    } else {
-      setState(() {
-        iMessage = true;
-        textController.supportsFormatting = true;
-        sms = false;
-        filteredChats = List<Chat>.from(existingChats.where(_matchesTransport));
-      });
-    }
+    setState(() {
+      sms = localSms.available
+          ? transport == RecipientTransport.sms
+          : selectedContacts.any((element) => element.iMessage.value == false);
+      iMessage = !sms;
+      textController.supportsFormatting = iMessage;
+      filteredChats = List<Chat>.from(existingChats.where(_showSuggestion));
+    });
     Chat? existingChat;
-    // try and find the chat simply by identifier
-    if (selectedContacts.length == 1) {
+    final localDirect = localSms.available && selectedContacts.length == 1;
+    if (localDirect) {
+      final recipient = selectedContacts.single;
+      final normalized = recipient.normalizedAddress ?? recipient.address;
+      existingChat = iMessage
+          ? findDirectIMessage(recipient.address, normalized, includeDeleted: checkDeleted)
+          : Chat.findOne(guid: '${Chat.localSmsGuidPrefix}${Uri.encodeComponent(normalized)}');
+      if (!checkDeleted && existingChat?.dateDeleted != null) existingChat = null;
+    } else if (selectedContacts.length == 1) {
       final address = selectedContacts.first.address;
       try {
         if (kIsWeb) {
@@ -371,7 +403,7 @@ class ChatCreatorState extends OptimizedState<ChatCreator> {
       } catch (_) {}
     }
     // match each selected contact to a participant in a chat
-    if (existingChat == null) {
+    if (!localDirect && existingChat == null) {
       for (Chat c in (checkDeleted ? Database.chats.getAll() : filteredChats)) {
         if (c.participants.length != selectedContacts.length) continue;
         if (!_matchesTransport(c)) continue;
@@ -407,7 +439,8 @@ class ChatCreatorState extends OptimizedState<ChatCreator> {
     // if match, show message view, otherwise hide it
     if (update) {
       if (existingChat != null) {
-        await cm.setActiveChat(existingChat, clearNotifications: false);
+        if (!mounted || revision != _selectionRevision) return null;
+        cm.setActiveChatSync(existingChat, clearNotifications: false);
         cm.activeChat!.controller = cvc(existingChat);
 
         if (widget.initialAttachments.isNotEmpty) {
@@ -416,18 +449,15 @@ class ChatCreatorState extends OptimizedState<ChatCreator> {
           cm.activeChat!.controller!.pickedAttachments.value = fakeController.value!.pickedAttachments;
         }
 
-        if (widget.initialText != null && widget.initialText!.isNotEmpty) {
-          cm.activeChat!.controller!.textController.text = widget.initialText!;
-        } else if (fakeController.value?.textController.text != null && fakeController.value!.textController.text.isNotEmpty) {
-          cm.activeChat!.controller!.textController.text = fakeController.value!.textController.text;
-        } else if (textController.text.isNotEmpty) {
-          cm.activeChat!.controller!.textController.text = textController.text;
+        final draft = fakeController.value?.textController ?? textController;
+        final next = cm.activeChat!.controller!.textController;
+        if (draft != next && draft.text.isNotEmpty) {
+          next.restoreAnnotations(draft.text, draft.saveAnnotations());
         }
 
         fakeController.value = cm.activeChat!.controller;
-      } else {
-        await cm.setAllInactive();
-        fakeController.value = null;
+      } else if (mounted && revision == _selectionRevision) {
+        _leavePreview();
       }
     }
     if (checkDeleted && existingChat?.dateDeleted != null) {
@@ -438,6 +468,14 @@ class ChatCreatorState extends OptimizedState<ChatCreator> {
     return existingChat;
   }
 
+  void _leavePreview() {
+    final preview = fakeController.value;
+    if (preview == null) return;
+    textController.restoreAnnotations(preview.textController.text, preview.textController.saveAnnotations());
+    if (cm.activeChat?.chat.guid == preview.chat.guid) cm.setAllInactiveSync();
+    fakeController.value = null;
+  }
+
   Future<void> _openIMessageComposer() async {
     if (_openingComposer || !iMessage || selectedContacts.isEmpty || _recipientLookups > 0) return;
     final current = fakeController.value;
@@ -445,16 +483,18 @@ class ChatCreatorState extends OptimizedState<ChatCreator> {
     final text = draft.text;
     final annotations = draft.saveAnnotations();
     final attachments = List<PlatformFile>.of(current?.pickedAttachments ?? widget.initialAttachments);
-    final recipients = selectedContacts.map((contact) => contact.address).toList();
+    final revision = _selectionRevision;
+    final recipients = selectedContacts.map((contact) => contact.normalizedAddress ?? contact.address).toList();
     setState(() => _openingComposer = true);
     try {
       final existing = current?.chat ?? await findExistingChat(checkDeleted: true, update: false);
+      if (!mounted || revision != _selectionRevision) return;
       final chat = existing ?? await backend.createChat(
         await Future.wait(recipients.map(RustPushBBUtils.formatAddress)),
         null,
         "iMessage",
       );
-      if (!mounted) return;
+      if (!mounted || revision != _selectionRevision) return;
       if (text.isNotEmpty) {
         chat.textFieldText = text;
         chat.textFieldAnnotations = annotations;
@@ -777,7 +817,7 @@ class ChatCreatorState extends OptimizedState<ChatCreator> {
                   ],
                 ),
               ),
-              if (localSms.available || backend.supportsSmsForwarding())
+              if (!localSms.available && backend.supportsSmsForwarding())
                 Padding(
                   padding: const EdgeInsets.symmetric(horizontal: 15.0).add(const EdgeInsets.only(bottom: 5.0)),
                   child: ToggleButtons(
@@ -809,7 +849,6 @@ class ChatCreatorState extends OptimizedState<ChatCreator> {
                     selectedColor: context.theme.colorScheme.bubble(context, iMessage),
                     isSelected: [iMessage, sms],
                     onPressed: (index) async {
-                      _preferSms = index == 1;
                       selectedContacts.clear();
                       addressController.text = "";
                       if (index == 0) {
@@ -817,7 +856,7 @@ class ChatCreatorState extends OptimizedState<ChatCreator> {
                           iMessage = true;
                           textController.supportsFormatting = true;
                           sms = false;
-                          filteredChats = List<Chat>.from(existingChats.where(_matchesTransport));
+                          filteredChats = List<Chat>.from(existingChats.where(_showSuggestion));
                         });
                         await cm.setAllInactive();
                         fakeController.value = null;
@@ -826,13 +865,10 @@ class ChatCreatorState extends OptimizedState<ChatCreator> {
                           iMessage = false;
                           textController.supportsFormatting = false;
                           sms = true;
-                          filteredChats = List<Chat>.from(existingChats.where(_matchesTransport));
+                          filteredChats = List<Chat>.from(existingChats.where(_showSuggestion));
                         });
                         await cm.setAllInactive();
                         fakeController.value = null;
-                        if (localSms.available && !await localSms.ensureAccess() && mounted) {
-                          showSnackbar("SMS permission", "Allow SMS access to read history and send messages.");
-                        }
                       }
                     },
                   ),
@@ -899,7 +935,7 @@ class ChatCreatorState extends OptimizedState<ChatCreator> {
                                               .map((e) => SelectedContact(
                                                     displayName: e.displayName,
                                                     address: e.address,
-                                                    isIMessage: chat.isIMessage,
+                                                    isIMessage: localSms.available ? null : chat.isIMessage,
                                                   )));
                                         },
                                         child: ChatCreatorTile(
@@ -995,7 +1031,16 @@ class ChatCreatorState extends OptimizedState<ChatCreator> {
                   }),
                 ),
               ),
-              if (localSms.available && iMessage && selectedContacts.isNotEmpty && _recipientLookups == 0)
+              if (localSms.available && _transport == RecipientTransport.ask && _recipientLookups == 0)
+                Wrap(spacing: 8, children: [
+                  TextButton(onPressed: _retryRecipients, child: const Text('Retry iMessage lookup')),
+                  if (_singlePhone)
+                    TextButton(onPressed: () {
+                      selectedContacts.single.iMessage.value = false;
+                      findExistingChat();
+                    }, child: const Text('Use SMS')),
+                ]),
+              if (localSms.available && _transport == RecipientTransport.iMessage && _recipientLookups == 0)
                 Align(
                   alignment: AlignmentDirectional.centerStart,
                   child: TextButton.icon(
@@ -1040,7 +1085,15 @@ class ChatCreatorState extends OptimizedState<ChatCreator> {
                         transportLabel: localSms.available
                             ? _recipientLookups > 0
                                 ? "Checking recipient…"
-                                : iMessage ? "iMessage" : "SMS"
+                                : switch (_transport) {
+                                    RecipientTransport.iMessage => 'iMessage',
+                                    RecipientTransport.sms => 'SMS',
+                                    RecipientTransport.ask => 'Couldn’t check iMessage availability.',
+                                    RecipientTransport.unavailable => selectedContacts.length > 1
+                                        ? 'Group messages require iMessage for every recipient.'
+                                        : 'iMessage is unavailable for this address.',
+                                    null => null,
+                                  }
                             : null,
                         sendMessage: ({String? effect}) async {
                           if (_sendingSms || _openingComposer) return;
@@ -1079,7 +1132,15 @@ class ChatCreatorState extends OptimizedState<ChatCreator> {
                             showSnackbar("Checking recipient", "Wait for the transport to be confirmed before sending.");
                             return;
                           }
-                          if (!iMessage && localSms.available) {
+                          if (localSms.available && _transport == RecipientTransport.ask) {
+                            showSnackbar("Recipient lookup", "Retry the lookup before sending.");
+                            return;
+                          }
+                          if (localSms.available && _transport == RecipientTransport.unavailable) {
+                            showSnackbar("Message unavailable", "Carrier SMS requires one phone number.");
+                            return;
+                          }
+                          if (localSms.available && _transport == RecipientTransport.sms) {
                             await _sendLocalSms();
                             return;
                           }
@@ -1157,7 +1218,7 @@ class ChatCreatorState extends OptimizedState<ChatCreator> {
                             }
                             createCompleter = Completer();
                             final participants = selectedContacts
-                                .map((e) => e.address.isEmail ? e.address : cleansePhoneNumber(e.address))
+                                .map((e) => e.normalizedAddress ?? (e.address.isEmail ? e.address : cleansePhoneNumber(e.address)))
                                 .toList();
                             final method = iMessage ? "iMessage" : "SMS";
                             showDialog(

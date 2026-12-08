@@ -3,11 +3,11 @@ import 'dart:io';
 
 import 'package:bluebubbles/database/database.dart';
 import 'package:bluebubbles/database/models.dart';
+import 'package:bluebubbles/helpers/ui/ui_helpers.dart';
 import 'package:bluebubbles/services/services.dart';
 import 'package:bluebubbles/utils/logger/logger.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/widgets.dart';
-import 'package:permission_handler/permission_handler.dart';
 import 'package:telephony_plus/telephony_plus.dart' as telephony;
 
 final localSms = LocalSmsService();
@@ -40,10 +40,18 @@ class LocalSmsService with WidgetsBindingObserver {
     }
   }
 
-  Future<bool> ensureAccess() async {
+  Future<bool> _hasPermission({bool forSending = false}) async =>
+      await mcs.invokeMethod(forSending ? 'can-send-local-sms' : 'can-read-local-sms') == true;
+
+  Future<bool> ensureAccess({bool forSending = false}) async {
     if (!available) return false;
-    final alreadyGranted = await Permission.sms.isGranted;
-    if (!alreadyGranted && !await _telephony.requestPermissions()) return false;
+    final alreadyGranted = await _hasPermission(forSending: forSending);
+    if (!alreadyGranted) {
+      // The permission plugin returns one status for SMS, MMS and WAP together.
+      await _telephony.requestPermissions();
+      if (!await _hasPermission(forSending: forSending)) return false;
+    }
+    if (forSending) return true;
     if (!_started && !ls.isBubble) {
       await start();
     } else if (!alreadyGranted || _lastQueryAt == null) {
@@ -82,10 +90,14 @@ class LocalSmsService with WidgetsBindingObserver {
     if (!_phoneNumber.hasMatch(address)) {
       throw ArgumentError('This SMS sender cannot receive replies.');
     }
-    if (!await ensureAccess()) {
+    if (!await ensureAccess(forSending: true)) {
       throw StateError('Allow SMS permission to send messages.');
     }
-    final status = await _telephony.sendSMS(address: address, message: text);
+    final status = await _telephony.sendSMS(
+      address: address,
+      message: text,
+      onHistorySaveFailed: () => showSnackbar('SMS sent', 'Android could not update this conversation’s sent history.'),
+    );
     if (status != -1) {
       if (status == 99999999) {
         throw StateError('Android did not confirm the SMS send. Check the conversation before retrying.');
@@ -113,7 +125,7 @@ class LocalSmsService with WidgetsBindingObserver {
 
   Future<void> _refresh({bool full = false}) {
     _sync = _sync.then((_) async {
-      if (!await Permission.sms.isGranted) {
+      if (!await _hasPermission()) {
         await _changes?.cancel();
         _changes = null;
         _lastQueryAt = null;

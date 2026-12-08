@@ -38,7 +38,7 @@ class SmsQuickReplyService : Service() {
         val call = MethodCall("send-sms", mapOf("address" to number, "message" to body))
         SendSms.send(applicationContext, call, object : MethodChannel.Result {
             override fun success(result: Any?) = finish(result == Activity.RESULT_OK)
-            override fun error(code: String, message: String?, details: Any?) = finish(false)
+            override fun error(code: String, message: String?, details: Any?) = finish(code == "sms_sent_history")
             override fun notImplemented() = finish(false)
             private fun finish(sent: Boolean) {
                 try {

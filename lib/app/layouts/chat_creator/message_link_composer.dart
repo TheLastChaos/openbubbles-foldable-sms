@@ -1,6 +1,6 @@
 import 'package:bluebubbles/app/layouts/chat_creator/chat_creator.dart';
 import 'package:bluebubbles/app/layouts/conversation_view/pages/conversation_view.dart';
-import 'package:bluebubbles/database/database.dart';
+import 'package:bluebubbles/app/layouts/chat_creator/recipient_transport.dart';
 import 'package:bluebubbles/database/models.dart';
 import 'package:bluebubbles/helpers/ui/ui_helpers.dart';
 import 'package:bluebubbles/services/backend/java_dart_interop/sms_compose_request.dart';
@@ -10,31 +10,6 @@ import 'package:bluebubbles/services/rustpush/rustpush_service.dart';
 import 'package:bluebubbles/services/services.dart';
 import 'package:flutter/material.dart';
 import 'package:telephony_plus/telephony_plus.dart' show TelephonyPlus;
-
-enum MessageLinkTransport { iMessage, sms, ask }
-
-Future<MessageLinkTransport> resolveMessageLink(
-  String number, {
-  required Future<bool> Function(String) checkIMessage,
-  required bool hasIMessageChat,
-}) async {
-  try {
-    final available = await checkIMessage(number).timeout(const Duration(seconds: 10));
-    return available ? MessageLinkTransport.iMessage : MessageLinkTransport.sms;
-  } catch (_) {
-    return hasIMessageChat ? MessageLinkTransport.iMessage : MessageLinkTransport.ask;
-  }
-}
-
-Chat? directIMessageForLink(Iterable<Chat> chats, Set<String> addresses) {
-  for (final chat in chats) {
-    if (chat.dateDeleted == null && chat.isIMessage && !chat.isRoutingStub && !chat.isGroup &&
-        chat.participants.length == 1 && addresses.contains(chat.participants.single.address)) {
-      return chat;
-    }
-  }
-  return null;
-}
 
 /// Resolves the external recipient before entering the ordinary conversation UI.
 class MessageLinkComposer extends StatefulWidget {
@@ -52,20 +27,6 @@ class _MessageLinkComposerState extends State<MessageLinkComposer> {
   late Future<Widget?> _result = _resolve();
   bool get _active => mounted && widget.isCurrent();
 
-  Chat? _directIMessage(String number) {
-    final raw = widget.draft.address;
-    final addresses = {number, raw, raw.replaceAll(RegExp(r'[ ().-]'), '')};
-    final query = (Database.chats.query(Chat_.dateDeleted.isNull())
-          ..linkMany(Chat_.handles, Handle_.address.oneOf(addresses.toList()))
-          ..order(Chat_.dbOnlyLatestMessageDate, flags: Order.descending))
-        .build();
-    try {
-      return directIMessageForLink(query.find(), addresses);
-    } finally {
-      query.close();
-    }
-  }
-
   Future<Widget?> _resolve({bool chooseSms = false}) async {
     final draft = widget.draft;
     final number = await TelephonyPlus().normalizeSmsAddress(draft.address);
@@ -76,12 +37,12 @@ class _MessageLinkComposerState extends State<MessageLinkComposer> {
     Chat? chat;
     var switchedFromIMessage = false;
     if (!chooseSms) {
-      chat = _directIMessage(number);
-      final transport = await resolveMessageLink(number,
+      chat = findDirectIMessage(draft.address, number);
+      final transport = await resolveRecipientTransport(number,
           checkIMessage: backend.handleiMessageState, hasIMessageChat: chat != null);
       if (!_active) return null;
-      if (transport == MessageLinkTransport.ask) return null;
-      if (transport == MessageLinkTransport.sms) {
+      if (transport == RecipientTransport.ask) return null;
+      if (transport == RecipientTransport.sms) {
         switchedFromIMessage = chat != null;
         chooseSms = true;
       } else if (chat == null) {
@@ -93,7 +54,7 @@ class _MessageLinkComposerState extends State<MessageLinkComposer> {
           );
         }
         // Two launches for the same recipient can finish their lookups together.
-        chat = _directIMessage(number) ?? await _creating.putIfAbsent(number, () =>
+        chat = findDirectIMessage(draft.address, number) ?? await _creating.putIfAbsent(number, () =>
             backend.createChat([number], null, 'iMessage').whenComplete(() { _creating.remove(number); }));
       }
     }

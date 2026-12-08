@@ -1,8 +1,18 @@
-import 'package:bluebubbles/app/layouts/chat_creator/message_link_composer.dart';
+import 'package:bluebubbles/app/layouts/chat_creator/recipient_transport.dart';
 import 'package:bluebubbles/database/models.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 void main() {
+  test('the composer resolves a transport after recipient selection', () {
+    expect(composerTransport([], singlePhone: false), isNull);
+    expect(composerTransport([null], singlePhone: true), RecipientTransport.ask);
+    expect(composerTransport([true], singlePhone: true), RecipientTransport.iMessage);
+    expect(composerTransport([false], singlePhone: true), RecipientTransport.sms);
+    expect(composerTransport([true, null], singlePhone: false), RecipientTransport.ask);
+    expect(composerTransport([true, true], singlePhone: false), RecipientTransport.iMessage);
+    expect(composerTransport([true, false], singlePhone: false), RecipientTransport.unavailable);
+    expect(composerTransport([false], singlePhone: false), RecipientTransport.unavailable);
+  });
   test('only an exact active one-to-one iMessage history is eligible', () {
     final target = Handle(address: '+420777123456');
     final direct = Chat(guid: 'direct', participants: [target]);
@@ -15,8 +25,8 @@ void main() {
       Chat(guid: 'stub', isRoutingStub: true, participants: [target]),
       Chat(guid: 'deleted', dateDeleted: DateTime(2020), participants: [target]),
     ];
-    expect(directIMessageForLink(candidates, {target.address}), isNull);
-    expect(directIMessageForLink([...candidates, direct], {target.address}), same(direct));
+    expect(directIMessageForRecipient(candidates, {target.address}), isNull);
+    expect(directIMessageForRecipient([...candidates, direct], {target.address}), same(direct));
   });
 
   test('a fresh iMessage result takes precedence over past conversations', () async {
@@ -24,12 +34,12 @@ void main() {
     for (final hasHistory in [false, true]) {
       for (final registered in [false, true]) {
         final checked = <String>[];
-        final method = await resolveMessageLink(number, hasIMessageChat: hasHistory,
+        final method = await resolveRecipientTransport(number, hasIMessageChat: hasHistory,
             checkIMessage: (recipient) async {
               checked.add(recipient);
               return registered;
             });
-        expect(method, registered ? MessageLinkTransport.iMessage : MessageLinkTransport.sms);
+        expect(method, registered ? RecipientTransport.iMessage : RecipientTransport.sms);
         expect(checked, [number]);
       }
     }
@@ -37,9 +47,9 @@ void main() {
 
   test('an unavailable lookup reopens known iMessage history or asks for a choice', () async {
     for (final hasHistory in [false, true]) {
-      final method = await resolveMessageLink('+420777123456', hasIMessageChat: hasHistory,
+      final method = await resolveRecipientTransport('+420777123456', hasIMessageChat: hasHistory,
           checkIMessage: (_) async => throw StateError('offline'));
-      expect(method, hasHistory ? MessageLinkTransport.iMessage : MessageLinkTransport.ask);
+      expect(method, hasHistory ? RecipientTransport.iMessage : RecipientTransport.ask);
     }
   });
 }

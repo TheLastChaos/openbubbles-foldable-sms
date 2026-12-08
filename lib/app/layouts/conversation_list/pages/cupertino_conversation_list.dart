@@ -457,7 +457,7 @@ class CupertinoConversationListState
                                                 print("here");
                                                 ns.pushAndRemoveUntil(
                                                   context,
-                                                  ChatCreator(initialSelected: [SelectedContact(displayName: child.displayName, address: child.address, isIMessage: true)]),
+                                                  ChatCreator(initialSelected: [SelectedContact(displayName: child.displayName, address: child.address)]),
                                                   (route) => route.isFirst,
                                                 );
                                               },
